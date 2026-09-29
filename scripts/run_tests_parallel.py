@@ -288,6 +288,20 @@ def _select_files(
             # Caller takes responsibility — typically used via explicit -k filter.
             global _SKIP_PARTS
             _SKIP_PARTS = set()
+            # Clearing the directory skip list is only half the job: pyproject's
+            # ``addopts`` also carries ``-m 'not integration and not live'``, and
+            # every file under tests/integration/ is module-level marked. Without
+            # a marker override the flag discovers those files, deselects every
+            # test in them, and reports "0 tests passed" (exit 1, "no tests ran")
+            # — the suites it exists to run stay dark. A command-line ``-m`` wins
+            # over addopts; the tautology re-enables the integration lane while
+            # ``and not live`` keeps the secrets-gated canaries out, so mixed
+            # roots still behave. Extended in place on purpose: the caller's
+            # list is the one handed to every per-file pytest.
+            if not any(a == "-m" or a.startswith("-m=") for a in pytest_passthrough):
+                pytest_passthrough.extend(
+                    ["-m", "(integration or not integration) and not live"]
+                )
 
         files = _discover_files(roots)
     return _apply_pytest_ignores(files, pytest_passthrough, repo_root), roots
