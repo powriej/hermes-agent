@@ -1638,6 +1638,20 @@ def _multiplex_profile_homes(config: object) -> list[tuple[str, Path]]:
     return list(profiles_to_serve(multiplex=True))
 
 
+def _cron_own_profile_only(home: Path) -> bool:
+    """``gateway.cron_own_profile_only`` in ``home``'s own config.yaml (local carry). Read fresh
+    each call: the ticker re-enumerates every cycle, so turning it on needs no restart."""
+    from hermes_cli.config import read_user_config_raw
+    from gateway.config import _bool_token
+
+    cfg = read_user_config_raw(Path(home) / "config.yaml") or {}
+    gw = cfg.get("gateway") if isinstance(cfg, dict) else None
+    value = gw.get("cron_own_profile_only") if isinstance(gw, dict) else None
+    if isinstance(value, str):
+        return _bool_token(value) is True
+    return value is True
+
+
 def _cron_tick_profile_homes(config: object) -> list[tuple[str, Path]]:
     """Profile homes the in-process ticker visits: the served set PLUS the process-active
     profile: ``profiles_to_serve`` lists default + every live named profile, but a ``--profile
@@ -1646,8 +1660,19 @@ def _cron_tick_profile_homes(config: object) -> list[tuple[str, Path]]:
     already skips ``active``."""
     from hermes_cli.profiles import get_active_profile_name, get_profile_dir
 
-    homes = _multiplex_profile_homes(config)
     active = get_active_profile_name() or "default"  # launch profile, pre-identity (ticker boot)
+    if active != "default":
+        # Local carry (cron-own-profile): a named profile whose config says
+        # ``gateway.cron_own_profile_only: true`` ticks its own store and nothing else, so its
+        # gateway process never runs another profile's jobs (a contained profile's chat-facing
+        # gateway must not hold other profiles' credentials or tools).
+        try:
+            own_home = get_profile_dir(active)
+            if _cron_own_profile_only(own_home):
+                return [(active, own_home)]
+        except Exception as exc:
+            logger.warning("Could not read gateway.cron_own_profile_only (%s); ticking the host set", exc)
+    homes = _multiplex_profile_homes(config)
     if any(name == active for name, _home in homes):
         return homes
     try:
