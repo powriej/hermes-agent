@@ -63,6 +63,50 @@ def test_cron_tick_homes_include_active_named_host(tmp_path, monkeypatch):
     assert cron_by_name["host"] == default_home / "profiles" / "host"
 
 
+def _named_hosts(tmp_path, monkeypatch, host_cfg):
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+    default_home = tmp_path / ".hermes"
+    for name in ("host", "worker"):
+        (default_home / "profiles" / name).mkdir(parents=True)
+        (default_home / "profiles" / name / "config.yaml").write_text("{}\n")
+    (default_home / "profiles" / "host" / "config.yaml").write_text(host_cfg)
+    monkeypatch.setenv("HERMES_HOME", str(default_home / "profiles" / "host"))
+    return default_home
+
+
+def test_cron_own_profile_only_ticks_just_the_launch_profile(tmp_path, monkeypatch):
+    """Local carry: ``gateway.cron_own_profile_only: true`` confines a named gateway's ticker to
+    its own store; the default profile and every other named profile drop out."""
+    default_home = _named_hosts(tmp_path, monkeypatch, "gateway:\n  cron_own_profile_only: true\n")
+    import gateway.run as gateway_run
+
+    homes = gateway_run._cron_tick_profile_homes(GatewayConfig(multiplex_profiles=True))
+    assert homes == [("host", default_home / "profiles" / "host")]
+
+
+@pytest.mark.parametrize("host_cfg", ["{}\n", "gateway:\n  cron_own_profile_only: false\n",
+                                      "gateway:\n  cron_own_profile_only: maybe\n"])
+def test_cron_own_profile_only_off_keeps_the_host_set(tmp_path, monkeypatch, host_cfg):
+    _named_hosts(tmp_path, monkeypatch, host_cfg)
+    import gateway.run as gateway_run
+
+    homes = gateway_run._cron_tick_profile_homes(GatewayConfig(multiplex_profiles=True))
+    assert [name for name, _home in homes] == ["default", "host", "worker"]
+
+
+def test_cron_own_profile_only_is_ignored_on_the_default_profile(tmp_path, monkeypatch):
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+    default_home = tmp_path / ".hermes"
+    (default_home / "profiles" / "worker").mkdir(parents=True)
+    (default_home / "profiles" / "worker" / "config.yaml").write_text("{}\n")
+    (default_home / "config.yaml").write_text("gateway:\n  cron_own_profile_only: true\n")
+    monkeypatch.setenv("HERMES_HOME", str(default_home))
+    import gateway.run as gateway_run
+
+    homes = gateway_run._cron_tick_profile_homes(GatewayConfig(multiplex_profiles=True))
+    assert [name for name, _home in homes] == ["default", "worker"]
+
+
 class TestNamedProfileMultiplexerGuard:
     """_guard_named_profile_under_multiplexer is inert unless all conditions hold."""
 
