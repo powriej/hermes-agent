@@ -44,12 +44,15 @@ own controls stay the real controls.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shlex
 from typing import Iterable, Optional
 
 from hermes_constants import get_hermes_home
+
+logger = logging.getLogger(__name__)
 
 RAIL_SUFFIX = "(terminal rail)"
 
@@ -291,7 +294,7 @@ def text_refusal(text: str, *, cwd: str = "", host: bool = True, depth: int = 0)
 def terminal_block(*, command: str, env_type: str, cwd: str) -> Optional[str]:
     """terminal pre-exec guard: the blocked-result JSON when *command* writes the active config."""
     from tools.terminal_tool_guards import _blocked_json
-    reason = text_refusal(command, cwd=cwd or "", host=(env_type == "local"))
+    reason = _guarded_text_refusal(command, cwd=cwd or "", host=(env_type == "local"))
     return _blocked_json(reason, "blocked") if reason else None
 
 
@@ -299,4 +302,16 @@ def code_refusal(code: str, *, env_type: str) -> Optional[str]:
     """execute_code guard: refusal text when the cell writes the active config, else None. A relative
     path is not judged here (``cwd=""``): the kernel's cwd is not this process's, and a false refusal
     of ``open("config.yaml", "w")`` in a project directory would block ordinary work."""
-    return text_refusal(code, cwd="", host=(env_type == "local"))
+    return _guarded_text_refusal(code, cwd="", host=(env_type == "local"))
+
+
+def _guarded_text_refusal(text: str, *, cwd: str, host: bool) -> Optional[str]:
+    """``text_refusal`` that FAILS OPEN: a bug in this text parser must not turn a tool call that
+    merely mentions ``config.yaml`` into an error, because this is a rail, not a boundary. One
+    warning names the exception type only -- never the command text, which may hold secrets."""
+    try:
+        return text_refusal(text, cwd=cwd, host=host)
+    except Exception as exc:  # noqa: BLE001 - fail open by design
+        logger.warning("Hermes config rail skipped: parser raised %s; the command runs unjudged",
+                       type(exc).__name__)
+        return None

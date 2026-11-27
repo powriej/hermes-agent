@@ -10,6 +10,7 @@ also allows) stay allowed. The rail matches text: the cases here are its contrac
 from __future__ import annotations
 
 import json
+import logging
 from contextlib import ExitStack
 from unittest.mock import MagicMock, patch
 
@@ -293,3 +294,69 @@ class TestExecuteCodeWiring:
             result = json.loads(cet.execute_code(f'print(open("{_abs(active)}").read())'))
         assert MSG not in json.dumps(result), result
         kernel.assert_called_once()
+
+
+# ── fail open: a parser bug must not turn the tool call into an error ────────
+# Admin's read of carry 18: neither entry point caught an unexpected exception, so a parser bug on
+# any command that mentions config.yaml would have errored the tool call. A rail fails open.
+
+class _ParserBug(RuntimeError):
+    pass
+
+
+def _raising_parser(*_args, **_kwargs):
+    raise _ParserBug("simulated parser bug")
+
+
+def _one_fail_open_warning(caplog, command_text):
+    records = [r for r in caplog.records
+               if r.name == rail.logger.name and r.levelname == "WARNING"]
+    assert len(records) == 1, [r.getMessage() for r in caplog.records]
+    message = records[0].getMessage()
+    assert "_ParserBug" in message
+    assert "config.yaml" not in message and "simulated" not in message
+    assert command_text not in message
+    return records[0]
+
+
+def test_terminal_block_fails_open_when_the_parser_raises(active, monkeypatch, caplog):
+    monkeypatch.setattr(rail, "text_refusal", _raising_parser)
+    with caplog.at_level(logging.WARNING):
+        assert rail.terminal_block(command="echo x > ~/.hermes/config.yaml", env_type="local", cwd="/tmp") is None
+    _one_fail_open_warning(caplog, "echo x > ~/.hermes/config.yaml")
+
+
+def test_code_refusal_fails_open_when_the_parser_raises(active, monkeypatch, caplog):
+    monkeypatch.setattr(rail, "text_refusal", _raising_parser)
+    with caplog.at_level(logging.WARNING):
+        assert rail.code_refusal('open("~/.hermes/config.yaml", "w")', env_type="local") is None
+    _one_fail_open_warning(caplog, 'open("~/.hermes/config.yaml", "w")')
+
+
+class TestFailOpenWiring:
+    def test_terminal_runs_the_command_when_the_parser_raises(self, active, monkeypatch, caplog):
+        monkeypatch.setattr(rail, "text_refusal", _raising_parser)
+        command = f"cat {_abs(active)}"
+        with caplog.at_level(logging.WARNING):
+            result, _env = _run_terminal(command)
+        # The command ran: the result carries the fixture file's content, not a blocked/error status.
+        assert result.get("status") not in ("blocked", "error"), result
+        assert result.get("exit_code") == 0 and "mode: manual" in result.get("output", ""), result
+        assert MSG not in json.dumps(result)
+        _one_fail_open_warning(caplog, command)
+
+    def test_execute_code_runs_the_cell_when_the_parser_raises(self, active, monkeypatch, caplog):
+        import tools.code_execution_tool as cet
+
+        monkeypatch.setattr(rail, "text_refusal", _raising_parser)
+        code = f'print(open("{_abs(active)}").read())'
+        with caplog.at_level(logging.WARNING), \
+                patch("tools.terminal_tool._get_env_config", return_value=_env_config()), \
+                patch("tools.process_registry._is_supervised_gateway_process", return_value=False), \
+                patch("tools.code_kernel.execute_in_session_kernel",
+                      return_value=json.dumps({"output": "ok"})) as kernel, \
+                patch("tools.approval.check_execute_code_guard", return_value={"approved": True}):
+            result = json.loads(cet.execute_code(code))
+        assert "error" not in result, result
+        kernel.assert_called_once()
+        _one_fail_open_warning(caplog, code)
