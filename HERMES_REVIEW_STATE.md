@@ -219,3 +219,35 @@ Carried since §6:
 Run the suite from a clone outside `~/.hermes`, not from a worktree of the install: in a
 worktree, `tests/home_io_guard.py` rejects the gitdir under `~/.hermes/hermes-agent/.git` and
 four `TestSystemPromptCrossesHookBoundary` tests fail for that reason alone.
+
+## 8. Re-derivation onto `8fc0374447` (tag v0.23.4, 2026-11-27) — branch `carry/hermes-local-next-v0.23.4`
+
+Built in a shared clone outside `~/.hermes` (plan12 `hermes-update-plan.md` U2, package
+`hermes-update-u2-20261127`); nothing here was installed, pushed or run against the live tree.
+Base `ee8dd6c886` -> `8fc0374447` is 26,183 upstream commits. 15 of the 17 carries picked
+(`git cherry-pick -x`); 7 needed a hand resolution, each re-derived against the v0.23.4 code
+and pinned by its own test failing with the fix reverted and passing with it.
+
+| # | was | now | resolution |
+|---|---|---|---|
+| 1-3 | `c063100a17` `96341cbac6` `66a69b599f` | `3595bd28fc` `ab7eb3db08` `5f50ff3f50` | docs, clean |
+| 4 | `cec8278065` | `f6cb5724b2` | discovery moved into `_select_files()`; marker override placed there. `addopts` now also excludes `live`, so the expression is `(integration or not integration) and not live` |
+| 5 | `e8115ae0a3` | **dropped** | `tools/browser_tool_lifecycle.py` deleted upstream by `68500d9ff9` |
+| 6 | `afbeef0319` | `8ffd3c8e78` | upstream added `askpass=` (SUDO_ASKPASS mode) as the rewriter's second argument; `sudo_ends` is keyword-only now, the `-n` gate and the always-probe rule sit ahead of the untouched askpass branch |
+| 7 | `3af78e21a1` | `346a0c7754` | clean |
+| 8 | `0efbb94cce` | `668efafd6d` | `tick(verbose=True, headless=True)` kept, heartbeat `finally` re-applied |
+| 9 | `32dd78dcb1` | `101fe3602d` | add/add only: store-health helpers and `cron/occurrences.py` landed next to the insertion points |
+| 10 | `41fd7b8063` | `4d7ab287c6` | `_construct_cron_agent(..., persistence=_session_db)` kept, `requested_model=jc.model` added |
+| 11 | `4539413996` + `d648e0e81d` | `7506a67837` | typing import union; the test could not build its agent (`SessionDB(db_path=)` is refused at v0.23.4) and was adapted to `open_persistence(profile_scope(home=...))` in the follow-up commit |
+| 12 | `e7de076bac` | `f6dfec3d9f` | clean, 2 passed unchanged |
+| 13 | `44474d1efa` | `52407eff13` | docs, clean |
+| 14 | `3107530a5d` | `51cb32900e` | clean despite 138 upstream commits on `gateway/run.py`; 11 passed |
+| 15 | `ded6f03a7b` | **dropped** | core Langfuse plugin removed by `cdf5732af6` (now `plugin-catalog/langfuse.yaml`); whether the catalog plugin has the fix is unknown until the post-install 24 h check for `Failed to detach context` |
+| 16 | `8495ff4ce0` | `<this commit's parent>` | docs, clean |
+| 17 | `5eb413bfc1` | `9097c01d6f` | adjacent-definition conflict; `Path` annotation spelled unquoted like upstream |
+
+Not carried here: the new config-write guard for terminal/execute_code (plan §1.4 row 18) — a
+separate authoring task, not a rebase. Tests ran with the install's own test environment
+interpreter (read-only, `PYTHONDONTWRITEBYTECODE=1`, fake `HOME`) on the plan's minimum set
+`tests/tools tests/cron tests/gateway tests/hermes_cli tests/agent`, pristine first, then this
+branch; the result lines are in the package `REPORT.md`.
