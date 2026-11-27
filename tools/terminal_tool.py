@@ -1516,12 +1516,22 @@ def _pre_exec_block(
     """Raise :class:`_Rejected` with the blocked-result JSON when the command must not run.
 
     Order matters: gateway lifecycle first (protects the running gateway),
-    then the dangerous-workdir check, then the self-repo guard (local only).
+    then the config-write rail, then the dangerous-workdir check, then the self-repo guard (local only).
     """
     blocked = gateway_lifecycle_block(
         command=command, env=env, env_type=env_type, cwd=cwd, workdir=workdir, session_key=session_key,
     )
     if blocked:
+        raise _Rejected(blocked)
+    # The file tools refuse to write the active profile's config.yaml; the same refusal here, before
+    # the command runs (tools/hermes_config_rail.py). A rail, not a boundary: it matches text.
+    from tools.hermes_config_rail import terminal_block
+    blocked = terminal_block(
+        command=command, env_type=env_type,
+        cwd=_resolve_command_cwd(workdir=workdir, default_cwd=cwd, session_key=session_key),
+    )
+    if blocked:
+        logger.warning("Blocked write to Hermes config via terminal (command: %s)", _safe_command_preview(command))
         raise _Rejected(blocked)
     if workdir:
         workdir_error = _validate_workdir(workdir)

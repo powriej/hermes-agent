@@ -745,6 +745,13 @@ def execute_code(
     if not code or not code.strip():
         return tool_error("No code provided. execute_code requires a non-empty 'code' "
                           "parameter containing Python source. To run shell commands, use terminal(command=...) instead.")
+    # The file tools refuse to write the active profile's config.yaml; the same refusal here, before
+    # the cell runs (tools/hermes_config_rail.py). A rail, not a boundary: it matches text.
+    from tools.hermes_config_rail import code_refusal
+    from tools.terminal_tool import _get_env_config as _rail_env_config
+    if (_rail := code_refusal(code, env_type=_rail_env_config()["env_type"])) is not None:
+        logger.warning("Blocked write to Hermes config via execute_code")
+        return tool_error(_rail)
     # Gated on PID-file ownership, not the inherited env marker.
     # Hard-block gateway-lifecycle commands, mirroring the terminal_tool guard (#68289): without this,
     # execute_code is a straight bypass — the terminal() path refuses `launchctl bootout ai.hermes.gateway`,

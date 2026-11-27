@@ -246,8 +246,14 @@ and pinned by its own test failing with the fix reverted and passing with it.
 | 16 | `8495ff4ce0` | `<this commit's parent>` | docs, clean |
 | 17 | `5eb413bfc1` | `9097c01d6f` | adjacent-definition conflict; `Path` annotation spelled unquoted like upstream |
 
-Not carried here: the new config-write guard for terminal/execute_code (plan §1.4 row 18) — a
-separate authoring task, not a rebase. Tests ran with the install's own test environment
+Carry 18 (plan §1.4 row 18, request `r-20261127T041251Z-research-94-other`) is authored on top of
+this branch as `carry18/config-write-guard`: `tools/hermes_config_rail.py` adds the file tools'
+"Refusing to write to Hermes config file" refusal to `terminal` (`_pre_exec_block`) and
+`execute_code`, suffixed `(terminal rail)`, for the recognised write spellings of the ACTIVE
+profile's `config.yaml` (probe session 20261126_212713_766123 rewrote it with `python3 -c` after a
+refused `patch`). It is a rail, not a boundary: it matches text, and the module docstring lists
+what it does not catch. Test: `tests/tools/test_hermes_config_rail.py`. Verifier sentinels for a
+carry-verify row: `hermes_config_rail` in `tools/terminal_tool.py` and `tools/code_execution_tool.py`. Tests ran with the install's own test environment
 interpreter (read-only, `PYTHONDONTWRITEBYTECODE=1`, fake `HOME`) on the plan's minimum set
 `tests/tools tests/cron tests/gateway tests/hermes_cli tests/agent`, pristine first, then this
 branch; the result lines are in the package `REPORT.md`.
