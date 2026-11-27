@@ -11,7 +11,7 @@ from copy import deepcopy
 
 import pytest
 
-from hermes_state import SessionDB
+from persistence_assembly import open_persistence, profile_scope
 from run_agent import AIAgent
 
 STEER = "focus on error handling"
@@ -19,7 +19,9 @@ STEER = "focus on error handling"
 
 def _agent(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    return AIAgent(session_db=SessionDB(db_path=tmp_path / "proof.db"),
+    # v0.23.4: hermes_state.SessionDB opens a profile's state.db only (deprecated, removed in
+    # v0.27.0); the proof store is opened through the storage interface instead.
+    return AIAgent(persistence=open_persistence(profile_scope(home=tmp_path)),
                    model="test-model", provider="openai-compat", api_key="test",
                    base_url="http://127.0.0.1:1/v1", max_iterations=4,
                    quiet_mode=True, skip_context_files=True, skip_memory=True)
