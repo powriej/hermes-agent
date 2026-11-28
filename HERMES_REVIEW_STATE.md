@@ -257,3 +257,22 @@ carry-verify row: `hermes_config_rail` in `tools/terminal_tool.py` and `tools/co
 interpreter (read-only, `PYTHONDONTWRITEBYTECODE=1`, fake `HOME`) on the plan's minimum set
 `tests/tools tests/cron tests/gateway tests/hermes_cli tests/agent`, pristine first, then this
 branch; the result lines are in the package `REPORT.md`.
+
+### 8.1 Carries 18b and 18c (2026-11-27/28)
+
+- **18b** `fd760ccca7` makes the carry-18 rail fail OPEN on a parser exception. A rail that raised would block every
+  terminal and execute_code call. The verifier row is unchanged: `hermes_config_rail` stays in both wired files.
+- **18c** `aacb9e5216` (option B) keeps carry 6's no-stray-password-line rule on top of upstream's askpass delivery
+  (`aa3155aa0a`, `0a5c7ea5c3`, `de5f9fe23f`). **No code path changes**: with docstrings ignored, `tools/terminal_tool_sudo.py`
+  has the same AST as `fd760ccca7`. The NOPASSWD probe already runs before the askpass branch whenever a password line
+  could be piped. When askpass setup fails at run time, the prologue leaves the lines on stdin for `-S`, and a sudo that
+  will not prompt reads none. The rehearsal (U3) found 16 failing upstream askpass tests at the tip. 13 reached the
+  host's real sudo through the probe while calling a fake sudo; they now pin the probe in setup. 3 assert behaviour this
+  carry changes on purpose. New test: `test_live_askpass_setup_failure_on_non_prompting_backend_delivers_no_password_line`.
+  It fails on option A (`f0cc61969c`, probe skipped on the askpass path, not used) and on pristine v0.23.4.
+- **Accepted behaviour change** (admin read, 2026-11-28): with `sudo -n` anywhere in the command, no password line is
+  sent. So in `sudo -n a; sudo b`, `sudo b` no longer authenticates from a configured or cached password; it fails
+  "a password is required" where upstream authenticated it. This is the pre-rebase carry's `_sudo_never_prompts` rule.
+- **Still open**: the Modal, Daytona and Vercel SDK backends never run the NOPASSWD probe. The probe asks bare `sudo`
+  on the backend PATH, not the command's own sudo word. A second sudo reusing a fresh timestamp in the stdin form still
+  leaves a line, and upstream's test asserts that.
