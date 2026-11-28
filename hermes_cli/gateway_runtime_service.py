@@ -70,6 +70,9 @@ class ExistingService:
     backend: str
     start_argv: tuple[str, ...]
     running: bool = False
+    # Carry 19: installed AND enabled (systemd UnitFileState other than "disabled"; launchd/Windows
+    # already refuse a disabled definition as ``service_disabled``). A disabled unit is still found.
+    enabled: bool = True
 
 
 def _run(argv: list[str] | tuple[str, ...], deadline: float, *, encoding: str | None = "utf-8"):
@@ -160,7 +163,7 @@ def _systemd(home: Path, deadline: float) -> ExistingService | None:
                 raise RuntimeStartError(reason) from None
             raise RuntimeStartError("service_identity_unverified", detail=_unverified_detail(exc)) from None
         found.append(ExistingService("systemd", tuple([*command, "--no-ask-password", "start", unit]),
-                                     state != "inactive"))
+                                     state != "inactive", enabled=props.get("UnitFileState") != "disabled"))
     if len(found) > 1:
         raise RuntimeStartError("service_scope_conflict", "conflict")
     return found[0] if found else None

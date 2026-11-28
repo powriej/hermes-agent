@@ -223,6 +223,10 @@ def test_named_profile_ensure_during_multiplexer_downtime_starts_the_multiplexer
     proc, desc = start_daemon(mux)
     stop(proc)
     assert recorded_served(root) == ['default', 'boot']
+    # Carry 19: starting the multiplexer from a client is the opted-in (``gateway.client_may_start``)
+    # behaviour; the root-level key opts every profile in. The conftest opt-in cannot reach a subprocess.
+    (root / 'config.yaml').write_text(json.dumps(
+        {**mux['config'], 'gateway': {**mux['config']['gateway'], 'client_may_start': True}}))
     try:
         ensured = subprocess.run([sys.executable, '-m', 'hermes_cli.main', '-p', 'boot', 'gateway', 'ensure',
                                   '--json', '--timeout', '90'], cwd=ROOT, env=env, capture_output=True, text=True, timeout=120, check=False)

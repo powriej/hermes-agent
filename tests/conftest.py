@@ -444,6 +444,21 @@ def _isolate_hermes_home(_hermetic_environment):
 
 
 @pytest.fixture(autouse=True)
+def _carry19_upstream_client_starts(request, monkeypatch):
+    """Carry 19 (gateway spawn guard): the suite's ensure/attach tests pin the UPSTREAM client start
+    behaviour (multiplexer target, installed-service start, older-owner replace), which carry 19 keeps
+    only behind ``gateway.client_may_start: true``. Opt every test in, so those tests keep exercising
+    that path; carry 19's own tests set ``CARRY19_GUARDED = True`` at module level to get the default.
+    The client-runtime process flag is reset after every test."""
+    if not getattr(request.module, "CARRY19_GUARDED", False):
+        import hermes_cli.gateway_client_start as client_start
+        monkeypatch.setattr(client_start, "client_may_start", lambda home: True)
+    yield
+    if (runtime := sys.modules.get("gateway.client_runtime")) is not None:
+        runtime._reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def _reset_foreground_exit_fence():
     """A test that drives a hard-exit path raises the one-way foreground-spawn fence; lower it after."""
     yield

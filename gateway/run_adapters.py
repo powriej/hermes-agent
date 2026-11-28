@@ -1789,6 +1789,11 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
 
     def _instantiate_adapter(self, platform: Platform, config: Any) -> Optional[BasePlatformAdapter]:
         """Instantiate the adapter for a platform: plugin registry first, then built-ins."""
+        from gateway import client_runtime
+        if not client_runtime.platform_allowed(platform):
+            # Carry 19: enforced here, not by config or env: no messaging adapter exists in a client runtime.
+            logger.warning("Client runtime: refusing to construct the %s adapter", platform.value)
+            return None
         from gateway.run import _instantiate_builtin_adapter
         if hasattr(config, "extra") and isinstance(config.extra, dict):
             config.extra.setdefault("group_sessions_per_user", self.config.group_sessions_per_user)

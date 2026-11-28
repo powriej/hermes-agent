@@ -1,0 +1,73 @@
+"""Client runtime: the only gateway a client or a headless ``cron tick`` starts by default (carry 19).
+
+``gateway run --client-runtime`` (hidden; set only by ``hermes_cli.gateway_runtime_start``) boots a
+gateway that serves exactly its launch home and nothing else a messaging gateway does:
+
+- no messaging adapter is ever constructed (``GatewayRunner._instantiate_adapter`` refuses every
+  platform but LOCAL, and the boot empties ``config.platforms``), so a profile ``.env`` that holds a
+  bot token cannot start a second poller on it;
+- no cron ticker, no housekeeping (its misfire sweep fires overdue jobs), no kanban dispatcher, no
+  /loop, handoff or delegation auto-resume watcher: a job reaches it only as an explicit
+  ``cron.submit`` from the tick that started it;
+- never the multiplexer, never the host gateway (no host lock, no host record, no attach/rescan of
+  the host), never ``--replace``, never a systemd unit refresh;
+- always idle-exits after :data:`IDLE_EXIT_SECONDS` without clients or work.
+
+The flag is process-wide: it is set once, from argv, before the gateway boots.
+"""
+from __future__ import annotations
+
+#: The hidden ``gateway run`` switch.
+CLI_FLAG = "--client-runtime"
+#: Idle window of a client runtime; ``gateway.unmanaged_idle_exit_seconds`` (and its 0 = never) does
+#: not apply: a client runtime always ends.
+IDLE_EXIT_SECONDS = 30.0
+#: Multiplex verdict reason recorded for a client runtime.
+MULTIPLEX_REASON = "client runtime (carry 19): serves only its launch profile, without messaging platforms or cron"
+#: Watchers a client runtime never starts (they act on their own initiative, not for a client).
+SKIPPED_WATCHERS = frozenset({
+    "_kanban_notifier_watcher", "_kanban_dispatcher_watcher", "_loop_wakeup_watcher",
+    "_handoff_watcher", "_delegation_auto_resume_watcher"})
+
+_state = {"client_runtime": False, "client_started": False}
+
+
+def activate() -> None:
+    """Mark this process a client runtime (``gateway run --client-runtime``)."""
+    _state["client_runtime"] = True
+    _state["client_started"] = True
+
+
+def mark_client_started() -> None:
+    """Mark this process a client-started gateway (``gateway run --idle-exit``)."""
+    _state["client_started"] = True
+
+
+def active() -> bool:
+    return _state["client_runtime"]
+
+
+def client_started() -> bool:
+    """A client (not an operator, a service or Desktop's ``gateway ensure``) started this gateway."""
+    return _state["client_started"]
+
+
+def _reset_for_tests() -> None:
+    _state.update(client_runtime=False, client_started=False)
+
+
+def platform_allowed(platform) -> bool:
+    """Only the in-process LOCAL surface exists in a client runtime."""
+    from gateway.config import Platform
+    return not active() or platform == Platform.LOCAL
+
+
+def strip_platforms(config) -> list:
+    """Drop every non-LOCAL platform from *config* (in place); returns the dropped platform values."""
+    platforms = getattr(config, "platforms", None)
+    if not active() or not isinstance(platforms, dict):
+        return []
+    dropped = [p for p in platforms if not platform_allowed(p)]
+    for platform in dropped:
+        del platforms[platform]
+    return [getattr(p, "value", str(p)) for p in dropped]

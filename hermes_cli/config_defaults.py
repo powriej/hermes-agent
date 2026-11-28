@@ -1748,6 +1748,10 @@ DEFAULT_CONFIG = {
         # created this way are user-owned in the same flat jobs table. Interactive toolsets
         # (messaging/clarify) stay denied in cron regardless.
         "allow_agent_scheduling": False,
+        # Carry 19: a headless `hermes cron tick` (system timer) runs this profile's AGENT jobs while
+        # no gateway serves it, through a client runtime started for this profile only (no messaging
+        # platforms, no cron ticker, idle exit). False = hold them until a gateway is up (v0.23.4).
+        "headless_agent_jobs": False,
         # Pre-dispatch validation: before building any agent machinery, verify the provider API key
         # resolves (unless a fallback chain exists), attached skills are ready, and delivery
         # platforms are configured. Failure -> last_status=blocked_config, ONE alert, no LLM call.
@@ -2052,6 +2056,11 @@ DEFAULT_CONFIG = {
     },
     "gateway": {  # Gateway settings (messaging platforms: Telegram, Discord, Slack, ...).
         "unmanaged_idle_exit_seconds": 600,  # client-auto-started gateway only; 0 disables
+        # Carry 19: may a client (chat/TUI/one-shot, cron/kanban client, headless tick) start or replace
+        # this profile's gateway the upstream way (root multiplexer, installed service, older-owner
+        # replace)? False = attach to a ready owner only, else a platform-less client runtime for this
+        # profile. Read from the profile's config.yaml or the root's.
+        "client_may_start": False,
         # Seconds a SIGTERM-interrupted agent unwinds before teardown (short: service stop budgets).
         "signal_interrupt_grace_timeout": 1,
         "service_install_choice": None,  # null | install | decline; never authorizes ordinary launch installation.

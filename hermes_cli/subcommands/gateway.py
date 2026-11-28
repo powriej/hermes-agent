@@ -115,6 +115,9 @@ def build_gateway_parser(
     # Internal: set only by a client that auto-starts its own gateway (chat, TUI, cron/kanban
     # clients). Never in service units, Desktop's `gateway ensure` start or a hand-run gateway.
     _flag(gateway_run, "--idle-exit", help=argparse.SUPPRESS)
+    # Internal (carry 19): the platform-less, cron-less, single-profile gateway a client or a headless
+    # `cron tick` starts by default (gateway/client_runtime.py). Never in service units.
+    _flag(gateway_run, "--client-runtime", help=argparse.SUPPRESS)
     add_accept_hooks_flag(gateway_run)
     add_accept_hooks_flag(gateway_parser)
 

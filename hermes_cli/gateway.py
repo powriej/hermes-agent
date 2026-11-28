@@ -4461,7 +4461,9 @@ def run_gateway(verbose: int = 0, quiet: bool = False, replace: bool = False, fo
     idle_exit: a client auto-started this unsupervised gateway, so it exits once idle
     (``gateway.unmanaged_idle_exit_seconds``)."""
     _guard_official_docker_root_gateway()
-    _attach_to_host_gateway_or_guard(force=force, replace=replace)
+    from gateway import client_runtime
+    if not client_runtime.active():  # a client runtime never attaches to, asks or becomes the host gateway
+        _attach_to_host_gateway_or_guard(force=force, replace=replace)
     _guard_supervised_gateway_conflict(force=force)
     _guard_existing_gateway_process_conflict(replace=replace)
     sys.path[:0] = [] if str(PROJECT_ROOT) in sys.path else [str(PROJECT_ROOT)]
@@ -4485,7 +4487,7 @@ def run_gateway(verbose: int = 0, quiet: bool = False, replace: bool = False, fo
 
     # Refresh the systemd unit on every boot so restart settings stay current even after an
     # exit-code-75 respawn (stale-code or /restart), which bypasses `hermes gateway restart`.
-    if supports_systemd_services():
+    if supports_systemd_services() and not client_runtime.active():  # never rewrites a unit file
         try:
             refresh_systemd_unit_if_needed(system=False)
         except Exception:
@@ -4950,6 +4952,11 @@ def _cmd_run(args):
         return  # unreachable; execvp doesn't return
     if getattr(args, "external_supervisor", False):
         os.environ[EXTERNAL_GATEWAY_SUPERVISOR_ENV] = "1"
+    from gateway import client_runtime
+    if getattr(args, "client_runtime", False):
+        client_runtime.activate()
+    elif getattr(args, "idle_exit", False):
+        client_runtime.mark_client_started()
     run_gateway(
         getattr(args, "verbose", 0), quiet=getattr(args, "quiet", False),
         replace=getattr(args, "replace", False), force=getattr(args, "force", False),

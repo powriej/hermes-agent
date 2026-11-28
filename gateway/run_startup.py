@@ -1625,7 +1625,11 @@ class GatewayStartupMixin:
 
     def _start_spawn_background_watchers(self) -> None:
         """Spawn the long-lived supervised background watchers."""
+        from gateway import client_runtime
+        skipped = client_runtime.SKIPPED_WATCHERS if client_runtime.active() else frozenset()
         for method in self._PRE_RECONNECT_WATCHERS:
+            if method in skipped:
+                continue
             self._spawn_supervised(getattr(self, method), method[1:])
         if self._failed_platforms:
             logger.info(
@@ -1636,6 +1640,8 @@ class GatewayStartupMixin:
         # platforms (the ensure hook only runs on a NEW fatal). ``on_spawn`` keeps the handle current.
         self._spawn_reconnect_watcher()
         for method in self._POST_RECONNECT_WATCHERS:
+            if method in skipped:
+                continue
             self._spawn_supervised(getattr(self, method), method[1:])
         from gateway.runtime_downgrade_exit import runtime_downgrade_watcher
         self._spawn_supervised(lambda: runtime_downgrade_watcher(self), "runtime_downgrade_watcher")

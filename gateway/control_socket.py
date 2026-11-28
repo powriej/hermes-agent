@@ -224,6 +224,7 @@ class GatewayControlServer:
         self._bind_path: Optional[Path] = None
         self._pointer_file: Optional[Path] = None
         self._fallback_root: Optional[Path] = None  # mkdtemp root created for a squatted fallback
+        self._created_fallback_dir: Optional[Path] = None  # the shared-temp hermes-gw-<hash>/ this process made
         self._file_identities = {}
         self._handlers: dict[str, Callable[..., dict[str, Any]]] = {
             "identify": build_identify_payload, "status": build_status_payload, **(verb_handlers or {})}
@@ -276,6 +277,7 @@ class GatewayControlServer:
         if pointer_file is not None:
             with contextlib.suppress(FileExistsError):
                 bind_path.parent.mkdir(mode=0o700)
+                self._created_fallback_dir = bind_path.parent
             if not _private_directory(bind_path.parent):
                 # Another local user pre-created the predictable shared-temp name; bootstrap treats
                 # a missing listener as fatal, so move to an unpredictable private root instead.
@@ -335,6 +337,12 @@ class GatewayControlServer:
                 (self._fallback_root / f"hermes-gw-{_home_hash(self._home)}").rmdir()
                 self._fallback_root.rmdir()
             self._fallback_root = None
+        if self._created_fallback_dir is not None:
+            # Carry 19: the shared-temp directory this process created goes with its socket (empty
+            # only; stop runs before the runtime lock is released, so no successor is binding in it).
+            with contextlib.suppress(OSError):
+                self._created_fallback_dir.rmdir()
+            self._created_fallback_dir = None
 
     def handle_request_line(self, raw: bytes, peer_subject: Optional[str] = None) -> bytes:
         """One JSON request line -> one JSON response line. Never raises (shared by POSIX + pipe)."""

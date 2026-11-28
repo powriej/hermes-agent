@@ -12,6 +12,12 @@ in-process ticker never reaches this gate: it runs inside the gateway by definit
 control socket does not answer) would otherwise send the tick into ``ensure_gateway_runtime``'s
 30 s wait and book the deadline as a FAILED run, consuming the slot — the crontab minute is the
 budget, and a slot lost to a restart window is a missed fire, not a job failure.
+
+Carry 19: ``cron.headless_agent_jobs: true`` in the profile's config.yaml lets the tick fire agent
+jobs while nothing serves the home (``absent``), as before v0.23.4: ``run_canonical_job`` then
+reaches a client runtime started for exactly this home (``hermes_cli.gateway_client_start``: no
+messaging platforms, no cron ticker, no multiplexer, idle exit). Every other not-ready state is still
+held, and so is an absent home whose installed, enabled service is stopped (a client never starts it).
 """
 import logging
 import os
@@ -24,6 +30,11 @@ GATEWAY_DOWN_HINT = (
 )
 # A crontab tick has a minute; a gateway still starting answers within a few seconds or not at all.
 _HEADLESS_PROBE_TIMEOUT_S = 5.0
+
+
+CLIENT_RUNTIME_SERVICE_HINT = (
+    "this profile's gateway service is installed and enabled but not running, and the tick does not "
+    "start it; agent jobs run at the next tick once it is up.")
 
 
 def _gateway_unavailable(home) -> str | None:
@@ -39,10 +50,27 @@ def _gateway_unavailable(home) -> str | None:
     if observed.state == "ready":
         return None
     if observed.state == "absent":
-        return GATEWAY_DOWN_HINT
+        return _absent_hint(home)
     reason = observed.state + (f" ({observed.reason_code})" if observed.reason_code else "")
     return (f"the gateway is {reason}, so agent jobs cannot fire; they run at the next tick once it "
             "is ready. Check it with `hermes gateway status`.")
+
+
+def _absent_hint(home) -> str | None:
+    """Nothing serves *home*: hold (upstream), or None when the profile opted in to headless agent
+    jobs and a client runtime may be started for it."""
+    from hermes_cli.gateway_client_start import client_may_start, enabled_service_refusal, headless_agent_jobs
+    if not headless_agent_jobs(home):
+        return GATEWAY_DOWN_HINT
+    if client_may_start(home):
+        return None  # upstream ensure behaviour was asked for: it starts what owns the home
+    import time
+    try:
+        if enabled_service_refusal(home, deadline=time.monotonic() + _HEADLESS_PROBE_TIMEOUT_S):
+            return CLIENT_RUNTIME_SERVICE_HINT
+    except Exception as exc:  # an unreadable service manager is not permission to fire
+        return f"the gateway service state cannot be read ({type(exc).__name__}); " + GATEWAY_DOWN_HINT
+    return None
 
 
 def _note_fire_refused(job_ids, detail: str) -> None:

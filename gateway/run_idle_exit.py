@@ -39,7 +39,11 @@ _KANBAN_DUE_STATUSES = ("scheduled", "ready", "running", "review")
 
 
 def idle_exit_seconds(runner) -> float:
-    """``gateway.unmanaged_idle_exit_seconds`` from the launch home; 0 disables, junk keeps the default."""
+    """``gateway.unmanaged_idle_exit_seconds`` from the launch home; 0 disables, junk keeps the default.
+    A client runtime (carry 19) always uses its fixed window: it must end."""
+    from gateway import client_runtime
+    if client_runtime.active():
+        return client_runtime.IDLE_EXIT_SECONDS
     from gateway.run import _load_gateway_config
     section = (_load_gateway_config() or {}).get("gateway")
     value = section.get("unmanaged_idle_exit_seconds") if isinstance(section, dict) else None
@@ -198,6 +202,12 @@ def busy_reason(runner, *, window: float, count_clients: bool = True) -> str | N
         if runner._scale_to_zero_has_live_background_work():
             return "background work in flight"
         homes = _served_homes(runner)
+        from gateway import client_runtime
+        if client_runtime.active():
+            # Carry 19: it never ticks cron, dispatches kanban or fires loops/heartbeats/handoffs, so
+            # scheduled work in the store is not its work. A running job still holds it.
+            return (_messaging_busy(runner) or _ledger_busy(runner) or _profile_start_busy(runner)
+                    or _cron_busy(()))
         return (_messaging_busy(runner) or _ledger_busy(runner) or _profile_start_busy(runner)
                 or _cron_busy(homes) or _kanban_busy() or _store_gates_busy(homes))
     except Exception as exc:

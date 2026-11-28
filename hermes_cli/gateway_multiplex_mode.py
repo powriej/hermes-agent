@@ -137,7 +137,12 @@ def _standalone_launcher() -> bool:
 
 
 def standalone_launcher_decision(config) -> Optional[MultiplexDecision]:
-    """The per-profile opt-out also binds callers supplying an explicit GatewayConfig."""
+    """The per-profile opt-out also binds callers supplying an explicit GatewayConfig. A client runtime
+    (carry 19) is single-profile whatever its launch home, including the default root."""
+    from gateway import client_runtime
+    if client_runtime.active():
+        config.multiplex_profiles = False
+        return MultiplexDecision(False, "guard", client_runtime.MULTIPLEX_REASON)
     if not _standalone_launcher():
         return None
     config.multiplex_profiles = False
@@ -200,6 +205,11 @@ def persist_resolved_default(decision: MultiplexDecision, default_home: Optional
     refusal (the file must not say true while the runtime is standalone). Returns True on a write."""
     from hermes_cli.config_backend import config_exists
     if not decision.enabled or decision.source == "guard":
+        return False
+    from gateway import client_runtime
+    if client_runtime.client_started():
+        # Carry 19: a gateway a client auto-started (``--idle-exit``) never rewrites the root config.
+        logger.info("Not writing gateway.multiplex_profiles: true: this gateway was started by a client.")
         return False
     default_home = Path(default_home) if default_home is not None else _default_profile_home()
     cfg_path = default_home / "config.yaml"

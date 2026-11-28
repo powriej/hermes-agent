@@ -401,11 +401,13 @@ def run_elsewhere_verdict(home: str | Path) -> GatewayDiscovery | None:
     return GatewayDiscovery("inaccessible", reason_code="profile_runs_elsewhere", detail=elsewhere.message()[:500])
 
 
-def _observe_replacing_stale(home: Path, deadline: float, replaced: set[Path]) -> GatewayDiscovery:
+def _observe_replacing_stale(home: Path, deadline: float, replaced: set[Path], *,
+                             may_replace: bool = True) -> GatewayDiscovery:
     """Discovery, except that a gateway an older Hermes left on this home is stopped once (like
     ``hermes gateway stop``) and reported as retiring; a refusal keeps ``incompatible`` + its remedy.
     A profile a plugin runs elsewhere is refused before discovery, so ``ensure`` neither starts it
-    nor attaches to a host gateway that has not dropped it yet."""
+    nor attaches to a host gateway that has not dropped it yet. ``may_replace`` False (carry 19, the
+    client default): the older owner is left running and reported as ``client_replace_refused``."""
     from hermes_cli.gateway_runtime_service import remaining
     if (refused := run_elsewhere_verdict(home)) is not None:
         return refused
@@ -414,6 +416,10 @@ def _observe_replacing_stale(home: Path, deadline: float, replaced: set[Path]) -
         return observed
     if home in replaced:
         return GatewayDiscovery("incompatible", reason_code="runtime_protocol", detail=_REPLACE_FAILED_DETAIL)
+    if not may_replace:
+        from hermes_cli.gateway_client_start import CLIENT_REPLACE_REFUSED, CLIENT_REPLACE_REFUSED_DETAIL
+        return GatewayDiscovery("incompatible", reason_code=CLIENT_REPLACE_REFUSED,
+                                detail=CLIENT_REPLACE_REFUSED_DETAIL)
     from hermes_cli import gateway_runtime_replace as replace
     replaced.add(home)
     refusal = replace.replace_incompatible_owner(home, deadline=deadline)
@@ -421,6 +427,27 @@ def _observe_replacing_stale(home: Path, deadline: float, replaced: set[Path]) -
         return GatewayDiscovery("incompatible", reason_code="runtime_protocol",
                                 detail=replace.REFUSAL_DETAIL.get(refusal, _REPLACE_FAILED_DETAIL))
     return GatewayDiscovery("draining", reason_code="replaced")
+
+
+def _start_client_runtime(home: Path, deadline: float):
+    """Carry 19, the client default for an absent owner. Returns the new discovery state (a str) when
+    an owner appeared between the probes, the ``client_start_refused`` refusal, ``(stdio_offset,
+    child)`` for a client runtime it spawned for exactly *home*, or None when a running service will
+    publish its owner. Never targets the root multiplexer and never starts a service."""
+    from hermes_cli.gateway_client_start import CLIENT_START_REFUSED, CLIENT_START_REFUSED_DETAIL
+    from hermes_cli.gateway_runtime_service import discover_existing_gateway_service, remaining
+    service = discover_existing_gateway_service(home, deadline=deadline)
+    # Runtime locks settle races remaining after this second probe.
+    observed = discover_gateway_endpoint(home, timeout=remaining(deadline))
+    if observed.state != "absent":
+        return observed.state
+    if service is not None and service.running:
+        return None  # its own supervisor is bringing it up: wait for it, as upstream does
+    if service is not None and service.enabled:
+        return GatewayDiscovery("inaccessible", reason_code=CLIENT_START_REFUSED, detail=CLIENT_START_REFUSED_DETAIL)
+    from hermes_cli.gateway_runtime_start import spawn_unmanaged_gateway, stdio_log_size
+    offset = stdio_log_size(home)
+    return offset, spawn_unmanaged_gateway(home, deadline=deadline, client_runtime=True)
 
 
 def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = None,
@@ -437,6 +464,12 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = 
     owner. Another install's or a newer Hermes's gateway stays refused, with the reason in ``detail``
     (``hermes_cli.gateway_runtime_replace``). A profile a plugin runs elsewhere is never started or
     attached to (``inaccessible``/``profile_runs_elsewhere``, the profile and plugin in ``detail``).
+
+    Carry 19: all of the starting and replacing above is the ``gateway.client_may_start: true``
+    behaviour. By default (``hermes_cli.gateway_client_start``) a ready owner is attached unchanged, an
+    older owner is refused (``client_replace_refused``), a stopped enabled service is refused
+    (``client_start_refused``), and anything else gets a client runtime for exactly this home: no
+    messaging platforms, no cron, no multiplexer, idle exit.
 
     A successful service command or Popen is not session readiness. After an
     owner/start request is observed this invocation never launches another.
@@ -466,6 +499,8 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = 
     retiring = False
     replaced: set[Path] = set()
     delay = 0.025
+    from hermes_cli.gateway_client_start import client_may_start
+    upstream_starts = client_may_start(home)
     try:
         while True:
             # The install-root marker also covers profiles.
@@ -484,7 +519,9 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = 
             # published its owner a moment later. A winning racer shows up as starting/ready instead.
             status = child.poll() if child is not None else None
             # The home as given too: resolving a link can lead out of the root, past its marker.
-            observed = run_elsewhere_verdict(profile_home) or _observe_replacing_stale(home, deadline, replaced)
+            observed = run_elsewhere_verdict(profile_home) or (
+                _observe_replacing_stale(home, deadline, replaced) if upstream_starts
+                else _observe_replacing_stale(home, deadline, replaced, may_replace=False))
             if observed.reason_code == "control_timeout":
                 continue  # the probe used its whole budget; the next one raises unless extended
             if observed.state == "draining" and observed.reason_code in _RETIRING:
@@ -518,6 +555,17 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = 
             if reserved is not None:
                 requested = True
                 waiting[reserved] = None
+            if observed.state == "absent" and not requested and not upstream_starts:
+                verdict = _start_client_runtime(home, deadline)
+                if isinstance(verdict, str):  # an owner appeared between the probes: observe it again
+                    waiting.update(dict.fromkeys([home] if verdict == "starting" else []))
+                    continue
+                if isinstance(verdict, GatewayDiscovery):
+                    return verdict
+                if verdict is not None:
+                    child_home, child_offset, child = home, verdict[0], verdict[1]
+                requested = True
+                waiting[home] = None
             if observed.state == "absent" and not requested:
                 # A named profile the default multiplexer serves has no daemon of its own: start
                 # (or await) the MULTIPLEXER. A per-profile spawn here would become a second owner

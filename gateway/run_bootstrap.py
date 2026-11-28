@@ -267,7 +267,9 @@ def _start_gateway_claim_pid_file(force: bool = False) -> bool:
     atexit.register(release_gateway_runtime_lock)
     from hermes_cli.gateway_multiplex_mode import publish_pending_multiplex_decision
     publish_pending_multiplex_decision()
-    _claim_host_gateway_role(force=force)
+    from gateway import client_runtime
+    if not client_runtime.active():  # a client runtime never holds the host lock or publishes the host record
+        _claim_host_gateway_role(force=force)
     return True
 
 
@@ -409,6 +411,14 @@ def _cron_registry_profile_count(ticked: list) -> int:
     return len({name for name, _home in [*ticked, *listed]})
 
 
+class _ClientRuntimeNoCron:
+    """The cron provider slot of a client runtime: it never starts, so there is nothing to stop."""
+    name = "client-runtime-none"
+
+    def stop(self) -> None:
+        return None
+
+
 def _start_gateway_start_cron_and_housekeeping(runner):
     """Start the cron scheduler thread + gateway housekeeping thread; returns
     ``(cron_stop, cron_provider, cron_thread, housekeeping_thread)``."""
@@ -417,6 +427,12 @@ def _start_gateway_start_cron_and_housekeeping(runner):
     from cron.scheduler_provider import (
         InProcessCronScheduler, resolve_cron_scheduler, scheduler_for_profile_mode)
     cron_stop = threading.Event()
+    from gateway import client_runtime
+    if client_runtime.active():
+        # Carry 19: no ticker, and no housekeeping either (its misfire sweep fires overdue jobs). A job
+        # reaches a client runtime only as the cron.submit of the tick that started it.
+        logger.info("Client runtime: cron ticker and housekeeping not started")
+        return cron_stop, _ClientRuntimeNoCron(), None, None
     # ONE gateway process per host multiplexes every profile, so its cron ticker owns EVERY
     # profile's store — `gateway.multiplex_profiles` gates adapters, not cron. Gating the tick set
     # on that flag left every non-launch profile's jobs in a store no ticker visited: they
@@ -812,6 +828,10 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
     # Config verdicts come before the duplicate-instance guard: `--replace` must not stop a healthy
     # gateway for a launch that cannot start.
     resolved_config = config if config is not None else load_gateway_config_for_runner()
+    from gateway import client_runtime
+    if client_runtime.active():
+        # Carry 19: one profile, in code (a root launch home would otherwise still multiplex).
+        resolved_config.multiplex_profiles = False
     # The first turn's prompt needs the host toolchain probe (five subprocess calls); start it now
     # so it runs beside the boot imports instead of serially inside the pre-READY warm-up.
     _start_gateway_early_environment_probe()
@@ -826,7 +846,8 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
 
     # Multiplex-only: the ONE host gateway decides first. Attach to it, make it serve this profile,
     # replace it (--replace) or refuse — before anything below binds a port or claims a PID file.
-    _host_decision = await _host_attach_or_none(replace, force)
+    # A client runtime never attaches to, asks, replaces or becomes the host gateway (carry 19).
+    _host_decision = None if client_runtime.active() else await _host_attach_or_none(replace, force)
     if _host_decision is not None:
         return _host_decision
 
@@ -863,6 +884,9 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
 
         from gateway.run_runtime import initialize_gateway_runtime, pin_launch_store, unpin_launch_store
         _launch_store_pin = await asyncio.to_thread(pin_launch_store)
+        if dropped := client_runtime.strip_platforms(resolved_config):
+            # Any reload above (left-core recovery) re-read the profile's platforms and .env tokens.
+            logger.info("Client runtime: messaging platforms not started: %s", ", ".join(sorted(dropped)))
         try:
             runner = GatewayRunner(resolved_config)
         finally:
@@ -959,7 +983,7 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
             # READY only once adapters, cron and housekeeping run; missing systemd state just disables watchdog.
             publish_gateway_runtime_ready(runner)
             runner._start_systemd_watchdog()
-            if idle_exit:
+            if idle_exit or client_runtime.active():
                 from gateway.run_idle_exit import arm_unmanaged_idle_exit
                 arm_unmanaged_idle_exit(runner)
             else:
