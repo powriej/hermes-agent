@@ -252,3 +252,36 @@ def test_run_gateway_skips_the_host_attach_guard(monkeypatch, on):
     with pytest.raises(Stop):
         gw.run_gateway(quiet=True, idle_exit=True)
     assert (asked == []) is on
+
+
+@pytest.mark.parametrize("argv, this_is_client_runtime, expected", [
+    (["main.py", "gateway", "run", "--quiet", "--idle-exit", "--client-runtime"], False, True),
+    (["main.py", "gateway", "run", "--quiet", "--idle-exit"], False, False),
+    (["main.py", "gateway", "run"], False, False),
+    (["main.py", "gateway", "run", "--quiet", "--idle-exit", "--client-runtime"], True, False),
+])
+def test_a_real_gateway_replaces_a_client_runtime_owner(monkeypatch, argv, this_is_client_runtime, expected):
+    """(v) a service/operator gateway starting for a home a client runtime holds replaces it (as with
+    --replace) instead of refusing; a client runtime never replaces anything, and a real owner stays."""
+    import gateway.status as status
+    monkeypatch.setattr(status, "_read_pid_record", lambda pid_path=None: {"pid": 77, "argv": argv})
+    if this_is_client_runtime:
+        client_runtime.activate()
+    assert client_runtime.replaces_owner(77, False) is expected
+    assert client_runtime.replaces_owner(78, False) is False  # the record must name the live pid
+    assert client_runtime.replaces_owner(77, True) is True
+
+
+@pytest.mark.parametrize("owner_is_client_runtime", [True, False])
+def test_cli_preflight_lets_a_service_start_over_a_client_runtime(monkeypatch, owner_is_client_runtime):
+    from hermes_cli import gateway as gw
+    import gateway.status as status
+    monkeypatch.setattr(gw, "_running_under_gateway_supervisor", lambda: False)
+    monkeypatch.setattr(status, "get_running_pid", lambda *a, **k: 77)
+    argv = ["main.py", "gateway", "run"] + (["--client-runtime"] if owner_is_client_runtime else [])
+    monkeypatch.setattr(status, "_read_pid_record", lambda pid_path=None: {"pid": 77, "argv": argv})
+    if owner_is_client_runtime:
+        gw._guard_existing_gateway_process_conflict(replace=False)  # returns: start_gateway replaces it
+    else:
+        with pytest.raises(SystemExit):
+            gw._guard_existing_gateway_process_conflict(replace=False)

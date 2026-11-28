@@ -855,7 +855,8 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
     from gateway.status import get_running_pid
     existing_pid = get_running_pid()
     if (existing_pid is not None and existing_pid != os.getpid()
-            and not await _start_gateway_replace_existing_instance(existing_pid, replace)):
+            and not await _start_gateway_replace_existing_instance(
+                existing_pid, client_runtime.replaces_owner(existing_pid, replace))):
         return False
 
     from gateway.status import remove_pid_file, release_gateway_runtime_lock

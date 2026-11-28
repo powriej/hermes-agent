@@ -4292,6 +4292,9 @@ def _guard_existing_gateway_process_conflict(replace: bool = False) -> None:
     except Exception:
         logger.debug("Existing-gateway process probe failed", exc_info=True)
         return
+    from gateway import client_runtime
+    if pid is not None and client_runtime.replaces_owner(pid, replace):
+        return  # a client runtime owns this home: start_gateway replaces it (carry 19)
     if pid is None:
         # get_running_pid() filters by the current profile's HERMES_HOME; warn if the PID file
         # belongs to another profile (user switched profiles while the old gateway still runs).

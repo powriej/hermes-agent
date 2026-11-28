@@ -56,6 +56,25 @@ def _reset_for_tests() -> None:
     _state.update(client_runtime=False, client_started=False)
 
 
+def owner_is_client_runtime(pid: int) -> bool:
+    """Whether the live gateway *pid* owning this home is a client runtime: its own PID record names
+    ``--client-runtime`` and the PID matches. A real gateway (service, operator, Desktop) starting for
+    the same home replaces such an owner as if ``--replace`` were given, so a disposable client runtime
+    never keeps a service gateway from starting."""
+    try:
+        from gateway.status import _read_pid_record
+        record = _read_pid_record() or {}
+    except Exception:
+        return False
+    argv = record.get("argv")
+    return (record.get("pid") == pid and isinstance(argv, list) and CLI_FLAG in argv)
+
+
+def replaces_owner(pid: int, replace: bool) -> bool:
+    """``--replace`` for this start: as given, or True when this real gateway meets a client runtime."""
+    return replace or (not active() and owner_is_client_runtime(pid))
+
+
 def platform_allowed(platform) -> bool:
     """Only the in-process LOCAL surface exists in a client runtime."""
     from gateway.config import Platform

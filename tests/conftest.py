@@ -450,7 +450,8 @@ def _carry19_upstream_client_starts(request, monkeypatch):
     only behind ``gateway.client_may_start: true``. Opt every test in, so those tests keep exercising
     that path; carry 19's own tests set ``CARRY19_GUARDED = True`` at module level to get the default.
     The client-runtime process flag is reset after every test."""
-    if not getattr(request.module, "CARRY19_GUARDED", False):
+    # HERMES_CARRY19_TEST_DEFAULT=1 runs EVERY test at the guarded default (admin's comparison run).
+    if not getattr(request.module, "CARRY19_GUARDED", False) and os.environ.get("HERMES_CARRY19_TEST_DEFAULT") != "1":
         import hermes_cli.gateway_client_start as client_start
         monkeypatch.setattr(client_start, "client_may_start", lambda home: True)
     yield
