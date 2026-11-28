@@ -276,3 +276,17 @@ branch; the result lines are in the package `REPORT.md`.
 - **Still open**: the Modal, Daytona and Vercel SDK backends never run the NOPASSWD probe. The probe asks bare `sudo`
   on the backend PATH, not the command's own sudo word. A second sudo reusing a fresh timestamp in the stdin form still
   leaves a line, and upstream's test asserts that.
+
+### 8.2 Carry 19 (2026-11-28): gateway spawn guard, client runtime, headless agent jobs
+- Found 2026-11-28 by research: at v0.23.4 a headless `cron tick` holds every agent job unless a ready gateway serves the
+  home (cron/scheduler_gateway_gate.py). Client entry points (chat, TUI, cron/kanban/ACP clients) spawn a gateway with
+  adapters and cron, the root multiplexer for a named profile, start an installed service, or replace an older-version
+  gateway. On this host research, offroad and default share infra's Telegram token.
+- Carry 19 (e9a9f6aad7 cff74c0c2c 445de801ac 40ef90267e ): `gateway.client_may_start` (default false). A client attaches to a ready owner. It refuses to start
+  an enabled stopped service (CLIENT_START_REFUSED) or to replace an older owner (CLIENT_REPLACE_REFUSED). Otherwise it
+  spawns `gateway run --quiet --idle-exit --client-runtime` for exactly that home: no adapter (in code), no cron
+  ticker or housekeeping, single profile, no root-config write, idle exit 30 s, socket dir removed, never the host owner,
+  never relaunched by update or recovery. A masked unit counts as no startable service. `cron.headless_agent_jobs: true`
+  lets a headless tick run agent jobs through it. Opted in: fantasy-football, research, offroad.
+- Read by admin's supervisor session and by an independent adversarial review (S1-S7). Sandbox-proven both ways under
+  bwrap --unshare-net (package hermes-update-carry19-20261128).
