@@ -22,6 +22,9 @@ from hermes_cli._subprocess_compat import windows_hide_flags
 
 
 class RuntimeStartError(RuntimeError):
+    #: Carry 19: (UnitFileState, ActiveState) of the systemd unit a refusal is about, when it was read.
+    unit_states: tuple[str, str] | None = None
+
     def __init__(self, reason: str, state: RuntimeState = "inaccessible", *, detail: str | None = None):
         # ``reason`` is the stable code callers match on; ``detail`` is what the user reads.
         super().__init__(reason)
@@ -108,6 +111,20 @@ def _exists(path: Path) -> bool:
         return False
 
 
+#: Carry 19: UnitFileState values for which an installed unit is NOT this home's own running/starting
+#: service (nothing starts it by itself): a client may serve the home with a client runtime. Every other
+#: state (enabled, enabled-runtime, static, indirect, generated, transient, alias, unknown) counts as
+#: owned. masked/masked-runtime never reach this: they are ``service_masked``.
+NOT_OWNED_UNIT_FILE_STATES = frozenset({"disabled", "linked", "linked-runtime", "bad"})
+
+
+def _unit_refusal(reason: str, props: dict, state: RuntimeState = "inaccessible", *,
+                  detail: str | None = None) -> RuntimeStartError:
+    error = RuntimeStartError(reason, state, detail=detail)
+    error.unit_states = (props.get("UnitFileState") or "", props.get("ActiveState") or "")
+    return error
+
+
 def _systemd(home: Path, deadline: float) -> ExistingService | None:
     from hermes_cli import gateway as gw
     from hermes_cli.service_manager import _s6_running
@@ -135,17 +152,20 @@ def _systemd(home: Path, deadline: float) -> ExistingService | None:
             # Nothing installed in this scope: an unreachable or empty manager there has no
             # unit that could serve or block this home.
             continue
+        # Carry 19: a masked unit reads LoadState=masked (its file is a /dev/null link), so the masked
+        # verdict comes before the loaded check, which read it as an unavailable manager.
+        if not result.returncode and (props.get("LoadState") == "masked"
+                                      or props.get("UnitFileState") in {"masked", "masked-runtime"}):
+            raise _unit_refusal("service_masked", props)
         if result.returncode or props.get("LoadState") != "loaded":
             raise RuntimeStartError("service_manager_unavailable")
-        if props.get("UnitFileState") in {"masked", "masked-runtime"}:
-            raise RuntimeStartError("service_masked")
         state = props.get("ActiveState")
         if state == "deactivating":
-            raise RuntimeStartError("service_draining", "draining")
+            raise _unit_refusal("service_draining", props, "draining")
         if state not in {"inactive", "active", "activating", "reloading", "failed"}:
-            raise RuntimeStartError("service_state_unknown")
+            raise _unit_refusal("service_state_unknown", props)
         if state == "failed":
-            raise RuntimeStartError("service_failed")
+            raise _unit_refusal("service_failed", props)
         environment = _run([*command, "show-environment"], deadline)
         if environment.returncode:
             raise RuntimeStartError("service_identity_unverified", detail=_child_failure(
@@ -160,10 +180,11 @@ def _systemd(home: Path, deadline: float) -> ExistingService | None:
         except ValueError as exc:
             reason = str(exc)
             if reason in {"profile_mismatch", "service_account_mismatch"}:
-                raise RuntimeStartError(reason) from None
-            raise RuntimeStartError("service_identity_unverified", detail=_unverified_detail(exc)) from None
+                raise _unit_refusal(reason, props) from None
+            raise _unit_refusal("service_identity_unverified", props, detail=_unverified_detail(exc)) from None
         found.append(ExistingService("systemd", tuple([*command, "--no-ask-password", "start", unit]),
-                                     state != "inactive", enabled=props.get("UnitFileState") != "disabled"))
+                                     state != "inactive",
+                                     enabled=props.get("UnitFileState") not in NOT_OWNED_UNIT_FILE_STATES))
     if len(found) > 1:
         raise RuntimeStartError("service_scope_conflict", "conflict")
     return found[0] if found else None

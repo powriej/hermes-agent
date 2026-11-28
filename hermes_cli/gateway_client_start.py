@@ -73,8 +73,44 @@ def headless_agent_jobs(home: str | Path) -> bool:
     return _flag(Path(home), "cron", "headless_agent_jobs")
 
 
+#: ActiveState values of a unit that is (about to be) running: its own supervisor publishes the owner.
+_RUNNING_ACTIVE_STATES = frozenset({"active", "activating", "reloading", "deactivating"})
+
+
+def service_verdict(home: Path, *, deadline: float):
+    """What a guarded client may do about *home*'s own service. Returns:
+
+    - ``None``: no startable service of its own (none installed, masked, or installed but not owned:
+      ``NOT_OWNED_UNIT_FILE_STATES``, e.g. research's disabled unit), so a client runtime may serve it;
+    - ``"running"``: its service is running or starting, wait for its owner as upstream does;
+    - a ``RuntimeStartError``: refuse by name, never start it: ``client_start_refused`` (installed,
+      owned, stopped), or the unit's own refusal for a RUNNING or owned unit discovery cannot bind to
+      this home (``profile_mismatch``: the bare-name unit that runs another ``--profile``;
+      ``service_identity_unverified``; ``service_failed`` ...).
+
+    A refusal about a unit that is stopped and not owned (a disabled unit carrying ``--replace``,
+    which the identity check rejects) is no reason to keep a client out: that unit never starts by
+    itself, and if an operator starts it, it replaces the client runtime (``client_runtime.replaces_owner``)."""
+    from hermes_cli.gateway_runtime_service import (
+        NOT_OWNED_UNIT_FILE_STATES, RuntimeStartError, discover_existing_gateway_service)
+    try:
+        service = discover_existing_gateway_service(home, deadline=deadline)
+    except RuntimeStartError as exc:
+        if exc.reason == "service_masked":
+            return None
+        states = exc.unit_states
+        if states is not None and states[1] not in _RUNNING_ACTIVE_STATES and (
+                states[0] in NOT_OWNED_UNIT_FILE_STATES):
+            return None
+        return exc
+    if service is None or not service.enabled and not service.running:
+        return None
+    if service.running:
+        return "running"
+    return RuntimeStartError(CLIENT_START_REFUSED, detail=CLIENT_START_REFUSED_DETAIL)
+
+
 def enabled_service_refusal(home: Path, *, deadline: float) -> bool:
-    """True when *home* has an installed, enabled and stopped service a client must not start."""
-    from hermes_cli.gateway_runtime_service import discover_existing_gateway_service
-    service = discover_existing_gateway_service(home, deadline=deadline)
-    return service is not None and service.enabled and not service.running
+    """True when a headless tick must hold: *home*'s own service exists and a client may not serve
+    the home beside it (stopped and owned, running without an owner yet, or a named unit refusal)."""
+    return service_verdict(home, deadline=deadline) is not None

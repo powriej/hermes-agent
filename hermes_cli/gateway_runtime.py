@@ -434,17 +434,17 @@ def _start_client_runtime(home: Path, deadline: float):
     an owner appeared between the probes, the ``client_start_refused`` refusal, ``(stdio_offset,
     child)`` for a client runtime it spawned for exactly *home*, or None when a running service will
     publish its owner. Never targets the root multiplexer and never starts a service."""
-    from hermes_cli.gateway_client_start import CLIENT_START_REFUSED, CLIENT_START_REFUSED_DETAIL
-    from hermes_cli.gateway_runtime_service import discover_existing_gateway_service, remaining
-    service = discover_existing_gateway_service(home, deadline=deadline)
+    from hermes_cli.gateway_client_start import service_verdict
+    from hermes_cli.gateway_runtime_service import remaining
+    verdict = service_verdict(home, deadline=deadline)
     # Runtime locks settle races remaining after this second probe.
     observed = discover_gateway_endpoint(home, timeout=remaining(deadline))
     if observed.state != "absent":
         return observed.state
-    if service is not None and service.running:
+    if verdict == "running":
         return None  # its own supervisor is bringing it up: wait for it, as upstream does
-    if service is not None and service.enabled:
-        return GatewayDiscovery("inaccessible", reason_code=CLIENT_START_REFUSED, detail=CLIENT_START_REFUSED_DETAIL)
+    if verdict is not None:  # a named refusal (client_start_refused, profile_mismatch, ...): never start
+        return GatewayDiscovery(verdict.state, reason_code=verdict.reason, detail=verdict.detail)
     from hermes_cli.gateway_runtime_start import spawn_unmanaged_gateway, stdio_log_size
     offset = stdio_log_size(home)
     return offset, spawn_unmanaged_gateway(home, deadline=deadline, client_runtime=True)

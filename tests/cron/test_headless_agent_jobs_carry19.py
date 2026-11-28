@@ -117,3 +117,35 @@ def test_opted_in_with_client_may_start_skips_the_service_probe(cron_home, monke
     monkeypatch.setattr(client_start, "enabled_service_refusal",
                         lambda home, *, deadline: pytest.fail("upstream starts were asked for"))
     assert gate._absent_hint(cron_home) is None
+
+
+def test_opted_in_tick_runs_the_agent_job_when_the_unit_is_masked(cron_home, monkeypatch):
+    """Defect 1, tick side: a masked unit is no reason to hold (was "service manager unreadable")."""
+    from hermes_cli import gateway_runtime_service as service
+    _opt_in(cron_home)
+    error = service.RuntimeStartError("service_masked")
+    error.unit_states = ("masked", "inactive")
+
+    def masked(home, *, deadline):
+        raise error
+    monkeypatch.setattr(service, "discover_existing_gateway_service", masked)
+    fired = []
+    monkeypatch.setattr(scheduler_authority, "run_canonical_job",
+                        lambda job, **k: fired.append(job["id"]) or (True, "# ok\n", "ok", None))
+    job = _due_agent_job()
+    assert S.tick(verbose=False, headless=True) == 1 and fired == [job["id"]]
+
+
+@pytest.mark.parametrize("reason, states, held", [
+    ("profile_mismatch", ("enabled", "active"), True), ("service_identity_unverified", ("disabled", "inactive"), False),
+    ("service_failed", ("enabled", "failed"), True)])
+def test_tick_holds_on_named_unit_refusals_only_when_the_unit_is_owned_or_running(cron_home, monkeypatch, reason, states, held):
+    from hermes_cli import gateway_runtime_service as service
+    _opt_in(cron_home)
+    error = service.RuntimeStartError(reason)
+    error.unit_states = states
+
+    def refuse(home, *, deadline):
+        raise error
+    monkeypatch.setattr(service, "discover_existing_gateway_service", refuse)
+    assert (gate._absent_hint(cron_home) is not None) is held

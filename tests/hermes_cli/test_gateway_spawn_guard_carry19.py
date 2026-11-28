@@ -62,8 +62,12 @@ def estate(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "_update_fenced", lambda homes: False)
     monkeypatch.setattr(runtime, "_starting_multiplexer_root", lambda h: None)
     monkeypatch.setattr(runtime, "run_elsewhere_verdict", lambda h: None)
-    monkeypatch.setattr(service, "discover_existing_gateway_service",
-                        lambda h, *, deadline: rec["services"].get(Path(h).resolve()))
+    def discover_service(h, *, deadline):
+        found = rec["services"].get(Path(h).resolve())
+        if isinstance(found, Exception):
+            raise found
+        return found
+    monkeypatch.setattr(service, "discover_existing_gateway_service", discover_service)
     monkeypatch.setattr(service, "start_existing_gateway_service", start_service)
     monkeypatch.setattr(service, "refresh_ready_owner_launcher", lambda h, observed: None)
     monkeypatch.setattr(start, "spawn_unmanaged_gateway", spawn)
@@ -268,3 +272,141 @@ def test_config_migrate_keeps_both_opt_ins(tmp_path, monkeypatch, behind):
     assert raw["cron"]["headless_agent_jobs"] is True and raw["gateway"]["client_may_start"] is True
     from hermes_cli.gateway_client_start import client_may_start, headless_agent_jobs
     assert client_may_start(tmp_path) and headless_agent_jobs(tmp_path)
+
+
+def _unit_error(reason, unit_file_state, active_state):
+    from hermes_cli.gateway_runtime_service import RuntimeStartError
+    error = RuntimeStartError(reason)
+    error.unit_states = (unit_file_state, active_state)
+    return error
+
+
+def test_masked_unit_gives_the_client_runtime_not_an_error(estate):
+    """Defect 1: a masked unit is "no startable service, never start", the same as not installed."""
+    estate["services"][estate["home"].resolve()] = _unit_error("service_masked", "masked", "inactive")
+    assert _ensure(estate).state == "ready"
+    assert [s["client_runtime"] for s in estate["spawn"]] == [True] and estate["start"] == []
+
+
+def test_masked_unit_is_still_refused_on_the_opted_in_upstream_path(estate):
+    (estate["home"] / "config.yaml").write_text("gateway:\n  client_may_start: true\n", encoding="utf-8")
+    estate["services"][estate["home"].resolve()] = _unit_error("service_masked", "masked", "inactive")
+    result = _ensure(estate)
+    assert (result.state, result.reason_code) == ("inaccessible", "service_masked")
+    assert estate["spawn"] == [] and estate["start"] == []
+
+
+def test_research_like_disabled_unit_with_replace_is_not_a_reason_to_refuse(estate):
+    """The live research unit carries --replace, which upstream's identity check rejects
+    (service_identity_unverified). Stopped and disabled, it never starts by itself: client runtime."""
+    estate["services"][estate["home"].resolve()] = _unit_error("service_identity_unverified", "disabled", "inactive")
+    assert _ensure(estate).state == "ready"
+    assert [s["client_runtime"] for s in estate["spawn"]] == [True]
+
+
+@pytest.mark.parametrize("unit_file_state, active, refused", [
+    ("enabled", "inactive", True), ("disabled", "active", True), ("disabled", "activating", True)])
+def test_an_unverifiable_unit_that_is_owned_or_running_is_refused_by_name(estate, unit_file_state, active, refused):
+    estate["services"][estate["home"].resolve()] = _unit_error("service_identity_unverified", unit_file_state, active)
+    result = _ensure(estate)
+    assert (result.state, result.reason_code) == ("inaccessible", "service_identity_unverified")
+    assert estate["spawn"] == []
+
+
+def test_default_home_with_a_bare_name_unit_for_another_profile_refuses_by_name_quickly(tmp_path, monkeypatch):
+    """Defect 2: hermes-gateway.service (the bare name, mapped to the ROOT home) runs ``--profile infra``.
+    Discovery's own identity check names it ``profile_mismatch``; a default-home client refuses with that
+    reason at once, never waits out its deadline and never spawns. Real ``_systemd`` + verifier, fake
+    systemctl."""
+    import os, sys, time
+    import hermes_dir_acl
+    from hermes_cli import gateway as gw, gateway_runtime as runtime, gateway_runtime_start as start
+    from hermes_cli import gateway_runtime_service as service
+    from hermes_cli.gateway_runtime_service_identity import SYSTEMD_IDENTITY_PROPERTIES
+    monkeypatch.setattr(hermes_dir_acl, "process_is_elevated", lambda: False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr("hermes_cli.service_manager._s6_running", lambda: False)
+    root = tmp_path / ".hermes"
+    (root / "profiles" / "infra").mkdir(parents=True, mode=0o700)
+    root.chmod(0o700)
+    monkeypatch.setattr("hermes_constants.account_default_hermes_home", lambda: root)
+    unit = tmp_path / ".config/systemd/user" / f"hermes-gateway{('-' + service.service_suffix(root)) if service.service_suffix(root) else ''}.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Service]\nExecStart=/x\n", encoding="utf-8")
+    identity = {key: "" for key in SYSTEMD_IDENTITY_PROPERTIES}
+    identity.update(User=str(os.getuid()), DynamicUser="no", Environment=f'"HERMES_HOME={root}"',
+                    ExecStart=f'{{ path={sys.executable} ; argv[]={sys.executable} -m hermes_cli.main --profile infra gateway run ; ignore_errors=no ; }}')
+    props = "LoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\n" + "\n".join(
+        f"{k}={v}" for k, v in identity.items())
+
+    class Done:
+        def __init__(self, out):
+            self.stdout, self.stderr, self.returncode = out, "", 0
+    monkeypatch.setattr(service, "_run", lambda argv, deadline, *, encoding="utf-8": Done(
+        "" if "show-environment" in argv else "LoadState=not-found\n" if "system" in argv else props))
+    monkeypatch.setattr(gw, "_systemctl_cmd", lambda system=False: ["systemctl", "system" if system else "user"])
+    monkeypatch.setattr(start, "spawn_unmanaged_gateway", lambda *a, **k: pytest.fail("never spawned"))
+    with pytest.raises(service.RuntimeStartError) as raised:
+        service._systemd(root, time.monotonic() + 5)
+    assert raised.value.reason == "profile_mismatch" and raised.value.unit_states == ("enabled", "active")
+    began = time.monotonic()
+    result = runtime.ensure_gateway_runtime(root, timeout=30.0, idle_exit=True)
+    assert (result.state, result.reason_code) == ("inaccessible", "profile_mismatch")
+    assert time.monotonic() - began < 5.0
+
+
+def _systemd_with(tmp_path, monkeypatch, load_state, unit_file_state, active="inactive"):
+    import os, sys, time
+    from hermes_cli import gateway as gw
+    from hermes_cli import gateway_runtime_service as service
+    from hermes_cli.gateway_runtime_service_identity import SYSTEMD_IDENTITY_PROPERTIES
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr("hermes_cli.service_manager._s6_running", lambda: False)
+    home = tmp_path / "profile"
+    home.mkdir(mode=0o700, exist_ok=True)
+    unit = tmp_path / ".config/systemd/user" / f"hermes-gateway-{service.service_suffix(home)}.service"
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    unit.write_text("[Service]\nExecStart=/x\n", encoding="utf-8")
+    identity = {key: "" for key in SYSTEMD_IDENTITY_PROPERTIES}
+    identity.update(User=str(os.getuid()), DynamicUser="no", Environment=f'"HERMES_HOME={home}"',
+                    ExecStart=f'{{ path={sys.executable} ; argv[]={sys.executable} -m hermes_cli.main gateway run ; ignore_errors=no ; }}')
+    props = (f"LoadState={load_state}\nActiveState={active}\nSubState=dead\nUnitFileState={unit_file_state}\n"
+             + "\n".join(f"{k}={v}" for k, v in identity.items()))
+
+    class Done:
+        def __init__(self, out):
+            self.stdout, self.stderr, self.returncode = out, "", 0
+    monkeypatch.setattr(service, "_run", lambda argv, deadline, *, encoding="utf-8": Done(
+        "" if "show-environment" in argv else "LoadState=not-found\n" if "system" in argv else props))
+    monkeypatch.setattr(gw, "_systemctl_cmd", lambda system=False: ["systemctl", "system" if system else "user"])
+    return service, home, time.monotonic() + 5
+
+
+@pytest.mark.parametrize("load_state, unit_file_state", [("masked", "masked"), ("masked", "masked-runtime"),
+                                                         ("loaded", "masked")])
+def test_systemd_discovery_names_a_masked_unit_before_the_loaded_check(tmp_path, monkeypatch, load_state, unit_file_state):
+    service, home, deadline = _systemd_with(tmp_path, monkeypatch, load_state, unit_file_state)
+    with pytest.raises(service.RuntimeStartError) as raised:
+        service._systemd(home, deadline)
+    assert raised.value.reason == "service_masked"  # was service_manager_unavailable for LoadState=masked
+    from hermes_cli.gateway_client_start import service_verdict
+    assert service_verdict(home, deadline=deadline) is None
+
+
+@pytest.mark.parametrize("unit_file_state, owned", [
+    ("enabled", True), ("enabled-runtime", True), ("static", True), ("indirect", True), ("generated", True),
+    ("transient", True), ("alias", True), ("", True),
+    ("disabled", False), ("linked", False), ("linked-runtime", False), ("bad", False)])
+def test_unit_file_state_table(tmp_path, monkeypatch, unit_file_state, owned):
+    """Which installed, stopped units count as the home's own service (client refuses to start it) and
+    which do not (client runtime). See NOT_OWNED_UNIT_FILE_STATES."""
+    service, home, deadline = _systemd_with(tmp_path, monkeypatch, "loaded", unit_file_state)
+    found = service._systemd(home, deadline)
+    assert found is not None and found.enabled is owned and found.running is False
+    from hermes_cli.gateway_client_start import service_verdict
+    verdict = service_verdict(home, deadline=deadline)
+    assert (verdict is None) is (not owned)
+    if owned:
+        assert verdict.reason == "client_start_refused"
+    service, home, deadline = _systemd_with(tmp_path, monkeypatch, "loaded", unit_file_state, active="active")
+    assert service_verdict(home, deadline=deadline) == "running"
