@@ -522,8 +522,8 @@ def _transform_sudo_command(
     is required". Password sources, in order: configured SUDO_PASSWORD, the session cache, then
     an interactive prompt (45s timeout, cached on success) when a UI is reachable.
     ``sudo_nopasswd_check`` (supplied by ``BaseEnvironment``) runs ``sudo -n true`` inside the
-    selected backend; a True result skips the prompt and the ``-S`` rewrite entirely, as does a
-    ``sudo -n`` in the command itself (``_sudo_never_prompts``).
+    selected backend; a True result skips the prompt, the askpass form and the ``-S`` rewrite
+    entirely, as does a ``sudo -n`` in the command itself (``_sudo_never_prompts``).
     ``askpass_supported`` (also from ``BaseEnvironment``) is asked only once a password is
     available: when it returns True and no counted sudo carries its own stdin/askpass option,
     the result is ``terminal_tool_sudo_askpass.build_prologue`` + the askpass rewrite, with ONE
@@ -558,7 +558,9 @@ def _transform_sudo_command(
     # through the prompt, and must not be sent a password line either: unread, that line stays on
     # the shell's stdin and the next reader in the command (`sudo true && cat`) returns the
     # password as tool output. So the probe runs whenever a line would be piped, configured and
-    # cached passwords included. It is a round trip on the selected backend (an ssh exec for SSH),
+    # cached passwords included, and before the askpass branch: that form pipes the same lines, and
+    # when its setup fails at run time its prologue leaves them on stdin for ``-S``, where such a
+    # sudo reads none. It is a round trip on the selected backend (an ssh exec for SSH),
     # skipped only for headless callers with no password, who end up at ``(command, None)`` either
     # way. Re-probed every call so an expired sudo timestamp cannot silently block.
     if (have_password or should_prompt_for_sudo) and sudo_nopasswd_check is not None and sudo_nopasswd_check():

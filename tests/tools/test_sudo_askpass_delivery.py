@@ -163,7 +163,7 @@ def test_fallback_when_capability_probe_fails(configured_password):
 
 @pytest.mark.parametrize(("command", "expected"), [
     ("printf x | sudo -S id -u", "printf x | sudo -S -p '' -S id -u"),
-    ("sudo -nS true; sudo id", "sudo -S -p '' -nS true; sudo -S -p '' id"),
+    ("sudo -nS true; sudo id", "sudo -nS true; sudo id"),  # carry 18c-B: a `sudo -n` command gets no password line
     ("sudo id; sudo -A id", "sudo -S -p '' id; sudo -S -p '' -A id"),
     ("sudo --stdin id", "sudo -S -p '' --stdin id"),
     ("sudo --askpass id", "sudo -S -p '' --askpass id"),
@@ -174,7 +174,7 @@ def test_fallback_when_capability_probe_fails(configured_password):
 def test_fallback_when_command_carries_own_stdin_or_askpass(configured_password, command, expected):
     env = _RecordingEnv()
     count = expected.count("-S -p ''")
-    assert env._prepare_command(command) == (expected, f"{PW}\n" * count)
+    assert env._prepare_command(command) == (expected, f"{PW}\n" * count or None)  # carry 18c-B: None when withheld
 
 
 def test_fallback_for_backend_without_in_backend_probes(configured_password):
@@ -189,7 +189,7 @@ def test_windows_local_backend_gets_false_without_probing(configured_password, m
     env.is_local = True
     monkeypatch.setattr(askpass.platform, "system", lambda: "Windows")
     assert env._prepare_command("sudo true") == ("sudo -S -p '' true", f"{PW}\n")
-    assert env.calls == []
+    assert [call[0] for call in env.calls] == [NOPASSWD_PROBE]  # carry 18c-B: a password probes NOPASSWD first; never askpass here
 
 
 def test_probe_error_counts_as_unsupported(configured_password):
@@ -203,7 +203,7 @@ def test_probe_error_counts_as_unsupported(configured_password):
     env._run_bash = _broken_run_bash
     assert env._prepare_command("sudo true") == ("sudo -S -p '' true", f"{PW}\n")
     assert env._prepare_command("sudo true") == ("sudo -S -p '' true", f"{PW}\n")
-    assert len(attempts) <= 1
+    assert len([a for a in attempts if a != NOPASSWD_PROBE]) <= 1  # carry 18c-B: a password also probes NOPASSWD
 
 
 # --- 4. probe cached ------------------------------------------------------------------------------
@@ -425,6 +425,7 @@ def live_env(tmp_path, monkeypatch):
     # The probe itself is covered by test_capability_probe_live_*; pin the answer here so the
     # result does not depend on which sudo the host has.
     env._sudo_askpass_ok = True
+    env._sudo_nopasswd_works = lambda: False  # carry 18c-B: the NOPASSWD probe asks the HOST sudo, not the fake
     try:
         yield env, str(fake), temp_dir
     finally:
@@ -775,6 +776,7 @@ def test_live_local_backend_noclobber_startup_keeps_caller_input(configured_pass
     temp.mkdir()
     monkeypatch.setenv("TERMINAL_TEMP_DIR", str(temp))
     env = LocalEnvironment(cwd=str(tmp_path), timeout=10, env={"TMPDIR": str(temp), "BASH_ENV": str(startup)})
+    env._sudo_nopasswd_works = lambda: False  # carry 18c-B: the NOPASSWD probe asks the HOST sudo, not the fake
     try:
         assert env.execute(f"export PATH={fake.parent}:$PATH")["returncode"] == 0
         # The export must survive into the next command under noclobber, or the host's sudo runs.
@@ -784,3 +786,27 @@ def test_live_local_backend_noclobber_startup_keeps_caller_input(configured_pass
         env.cleanup()
     assert result["returncode"] == 0, result
     assert result["output"].split() == ["got:rest"], result
+
+
+# --- carry 18c-B: a non-prompting backend gets no line, even when askpass setup would fail --------
+
+
+@_needs_posix_shell
+def test_live_askpass_setup_failure_on_non_prompting_backend_delivers_no_password_line(live_env, monkeypatch):
+    """Configured password, askpass capable, sudo that will not prompt (its ticket is live), and the
+    prologue's setup failing at run time (TMPDIR gone). Had the askpass form been sent, its fallback
+    leaves every line on stdin for ``-S``, the ticketed sudo reads none, and ``cat`` returns the
+    password. The NOPASSWD probe runs before the askpass branch, so the command goes unchanged."""
+    env, sudo, _ = live_env
+    monkeypatch.setenv("SUDO_PASSWORD", PW)
+    terminal_tool_sudo._reset_cached_sudo_passwords()  # the configured password is the only source
+    (Path(sudo).parent / "ticket").touch()  # the fake sudo now authenticates without reading anything
+    # The real probe runs bare `sudo -n true` on the backend PATH, which reaches the HOST sudo, not
+    # the fake: pin its answer to what the fake does (it does not prompt).
+    env._sudo_nopasswd_works = lambda: True
+    assert env._sudo_askpass_ok is True  # the askpass branch would be taken without the probe
+    env.execute("export TMPDIR=/nonexistent-hermes-sudo-dir")
+    rc, output = _run(env, f"{sudo} true; cat", "rest\n")
+    assert rc == 0, output
+    assert PW not in output
+    assert output.split() == ["rest"]

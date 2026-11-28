@@ -311,6 +311,7 @@ def test_local_backend_sudo_rejecting_askpass_falls_back_to_stdin_form(tmp_path,
         assert env.execute(f"export PATH={fake.parent}:$PATH")["returncode"] == 0
         terminal_tool_sudo._set_cached_sudo_password(PW)
         env._sudo_askpass_ok = True  # as if the capability probe had passed
+        env._sudo_nopasswd_works = lambda: False  # carry 18c-B: the NOPASSWD probe asks the HOST sudo, not the fake
         result = env.execute(f"{fake} id -u && echo authed; cat", stdin_data="rest\n")
     finally:
         env.cleanup()
