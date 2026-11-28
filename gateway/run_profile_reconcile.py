@@ -371,6 +371,9 @@ class GatewayProfileReconcileMixin:
         from hermes_constants import get_default_hermes_root, get_process_hermes_home
         # Serialized with reconcile: a second rescan (watcher + creator) resuming mid-activation
         # reset the reservation the first one's reconcile had already grown.
+        from gateway import client_runtime
+        if client_runtime.active():
+            return False  # carry 19: a client runtime serves its launch profile only, never multiplexes
         async with self._reconcile_lock():
             if self._multiplex_on():
                 return True  # a concurrent rescan activated while this one waited

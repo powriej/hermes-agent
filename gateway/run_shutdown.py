@@ -1446,6 +1446,12 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                 )
 
     async def _launch_detached_restart_command(self) -> None:
+        from gateway import client_runtime
+        if client_runtime.active():
+            # Carry 19: a client runtime is never relaunched (the helper runs `gateway restart`, which would
+            # start this profile's service or a full gateway); it just exits, the next client starts a fresh one.
+            logger.info("Client runtime: not launching a detached restart helper")
+            return
         from gateway.run import _resolve_hermes_bin
         import shutil
         import subprocess

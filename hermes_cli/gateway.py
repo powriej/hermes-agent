@@ -976,6 +976,9 @@ def _prepare_profile_gateway_update_restart(profile: str, pid: int) -> str | Non
     disk. ``argv`` is already captured above, so the fallback costs nothing extra.
     """
     argv = _capture_gateway_argv(pid)
+    from gateway import client_runtime
+    if (argv and client_runtime.CLI_FLAG in argv) or client_runtime.pid_is_client_runtime(pid):
+        return client_runtime.SUPERVISOR  # carry 19: stopped by the update, never relaunched
     if argv and "--external-supervisor" in argv:
         return "external-supervisor"
     if launch_detached_profile_gateway_restart(profile, pid):
@@ -1056,6 +1059,16 @@ def _restart_argv_is_host_gateway(argv: list[str]) -> bool:
 
 
 def _spawn_gateway_restart_watcher(old_pid: int, run_argv: list[str], *, host: bool | None = None, home: str | None = None) -> bool:
+    from gateway import client_runtime
+    if client_runtime.pid_is_client_runtime(old_pid) or client_runtime.CLI_FLAG in (run_argv or ()):
+        # Carry 19: a client runtime is never relaunched (its relaunch argv would be a FULL gateway).
+        logger.info("Not arming a restart watcher for client runtime PID %s", old_pid)
+        return False
+    return _spawn_gateway_restart_watcher_unchecked(old_pid, run_argv, host=host, home=home)
+
+
+def _spawn_gateway_restart_watcher_unchecked(old_pid: int, run_argv: list[str], *, host: bool | None = None,
+                                             home: str | None = None) -> bool:
     """Spawn the detached watcher that respawns ``run_argv`` once ``old_pid`` exits. Watcher and respawn
     both need platform-appropriate detach: POSIX setsid; on Windows ``start_new_session`` does NOT detach
     (the watcher would die with the CLI console), so ``windows_detach_popen_kwargs()`` supplies flags."""
@@ -5360,6 +5373,21 @@ def _restart_all_as_host(owner, system: bool, detach: bool = False, owe_online_n
     run_gateway(verbose=0, replace=True)
 
 
+def _stop_client_runtime_instead_of_restart() -> bool:
+    """Carry 19: ``gateway restart`` (Desktop, the updater's recovery, an operator) for a home whose
+    owner is a client runtime stops it and relaunches NOTHING: the restart path would start this
+    profile's service or a full detached gateway with its messaging platforms. True when it handled it."""
+    from gateway import client_runtime
+    from gateway.status import get_process_start_time, get_running_pid, terminate_pid
+    pid = get_running_pid()
+    if pid is None or not client_runtime.pid_is_client_runtime(pid):
+        return False
+    with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+        terminate_pid(pid, force=False, expected_start_time=get_process_start_time(pid))
+    print(f"✓ Stopped the client runtime (PID {pid}); it is never relaunched, the next client starts a fresh one")
+    return True
+
+
 def _cmd_restart(args):
     _refuse_from_inside_gateway("restart", "restart loops")
     from hermes_cli.gateway_profile_lifecycle import profile_lifecycle
@@ -5381,6 +5409,8 @@ def _cmd_restart(args):
         return
     if restart_all:
         _restart_all(system, getattr(args, "detach", False))
+        return
+    if _stop_client_runtime_instead_of_restart():
         return
 
     # Reap orphans only past the refusal guards above (#125394): the Desktop backend used to reap

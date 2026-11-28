@@ -86,6 +86,7 @@ _RESTART_MECHANISMS = {
     "systemd": "systemd", "launchd": "launchd", "desktop": "desktop",
     "windows-service": "windows-service", "manual-serve": "respawn-argv",
     "desktop-ssh": "desktop-ssh",
+    "client-runtime": "none",  # carry 19: stopped by the update, never relaunched
 }
 
 _MECHANISM_DESCRIPTIONS = {
@@ -95,6 +96,7 @@ _MECHANISM_DESCRIPTIONS = {
     "windows-service": "sc.exe stop before venv mutation, sc.exe start after update",
     "respawn-argv": "stop before code swap, relaunch with recorded launch args",
     "desktop-ssh": "the remote Desktop that spawned it over SSH respawns it when it reconnects",
+    "none": "a client runtime: stopped, never relaunched (the next client starts a fresh one)",
 }
 
 _SERVE_KINDS = ("serve", "dashboard")
@@ -217,6 +219,9 @@ def _collect_gateway_runtimes(plan: UpdatePlan, profile_homes: list, seen: set[i
                 record = read_runtime_status(home / "gateway_state.json") or {}
                 seen.add(pid)
                 sup = supervisor(pid)
+            from gateway import client_runtime
+            if client_runtime.pid_is_client_runtime(pid, home):
+                sup = client_runtime.SUPERVISOR  # carry 19: whatever cgroup it sits in, never relaunched
             plan.runtimes.append(_runtime("gateway", profile, pid, sup, record.get("code_sha"), record.get("code_version")))
     with _probe("PID-file gateway inventory"):
         from hermes_cli.gateway import find_profile_gateway_processes
@@ -224,7 +229,10 @@ def _collect_gateway_runtimes(plan: UpdatePlan, profile_homes: list, seen: set[i
         for proc in find_profile_gateway_processes():
             if proc.pid not in seen:
                 seen.add(proc.pid)
-                plan.runtimes.append(_runtime("gateway", proc.profile, proc.pid, supervisor(proc.pid)))
+                from gateway import client_runtime
+                sup = (client_runtime.SUPERVISOR if client_runtime.pid_is_client_runtime(proc.pid, proc.path)
+                       else supervisor(proc.pid))
+                plan.runtimes.append(_runtime("gateway", proc.profile, proc.pid, sup))
 
 
 def _loaded_backend_launchd_jobs() -> list:

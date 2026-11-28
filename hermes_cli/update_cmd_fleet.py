@@ -30,6 +30,8 @@ logger = logging.getLogger("hermes_cli.update_cmd")
 _FLEET_RESTART_PENDING_NAME = PROFILE_MARKER_NAME
 
 _FRESH_RESTART_SUPERVISORS = frozenset({"systemd", "launchd", "service", "s6"})
+#: Carry 19: why update recovery never restarts a client runtime's profile.
+_CLIENT_RUNTIME_SKIP_REASON = "client runtime: never relaunched; the next client starts a fresh one"
 
 _SYSTEMD_SCOPES = (("user", ["systemctl", "--user"]), ("system", ["systemctl"]))
 _LIST_GATEWAY_UNITS = [
@@ -1085,6 +1087,10 @@ def _gateway_recovery_partition(plan, *, skip_profiles: set[str] | None = None) 
             if kind == "gateway":
                 if profile in skip_profiles:
                     continue
+                if supervisor == "client-runtime":  # carry 19: never relaunched, by recovery either
+                    skipped.append({"profile": profile, "kind": "gateway", "supervisor": "client-runtime",
+                                    "reason": _CLIENT_RUNTIME_SKIP_REASON})
+                    continue
                 if supervisor in _FRESH_RESTART_SUPERVISORS:
                     candidates.setdefault(profile, str(supervisor))
                     continue
@@ -1518,6 +1524,8 @@ class _GatewayRestartOutcome:
     #: the summary tells the user to restart them by hand, so the fleet probe must not expect
     #: a row for them.
     stopped_unmapped_pids: set = field(default_factory=set)
+    #: Carry 19: client runtimes this update stopped and (by design) never relaunched.
+    stopped_client_runtime_pids: set = field(default_factory=set)
     #: ``scope/name`` of every settled systemd unit; the fleet probe stops waiting for a state stamp
     #: once none of them is active or activating any more (the successor died, nothing will publish).
     restarted_scoped_units: set = field(default_factory=set)
@@ -1585,6 +1593,15 @@ def _restart_manual_gateways(out: _GatewayRestartOutcome, _drain_budget) -> None
     unrestartable_pids = set()
     for pid, proc in profile_processes.items():
         restart_mode = _prepare_profile_gateway_update_restart(proc.profile, pid)
+        if restart_mode == "client-runtime":
+            # Carry 19: stopped (it runs pre-update code), never relaunched: its profile-derived relaunch
+            # would be a FULL gateway with that profile's messaging platforms.
+            with suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, _signal.SIGTERM)
+            out.killed_pids.add(pid)
+            out.stopped_unmapped_pids.add(pid)  # the fleet probe must not expect it back
+            out.stopped_client_runtime_pids.add(pid)
+            continue
         if restart_mode is None:
             # A bare ``continue`` here left it serving stale modules with no signal.
             print(
@@ -1622,6 +1639,9 @@ def _restart_manual_gateways(out: _GatewayRestartOutcome, _drain_budget) -> None
             os.kill(pid, _signal.SIGTERM)
             out.killed_pids.add(pid)
             out.stopped_unmapped_pids.add(pid)
+            from gateway import client_runtime
+            if pid not in profile_processes and client_runtime.pid_is_client_runtime(pid):
+                out.stopped_client_runtime_pids.add(pid)
 
     if out.restarted_services or out.killed_pids:
         print()
@@ -1632,7 +1652,11 @@ def _restart_manual_gateways(out: _GatewayRestartOutcome, _drain_budget) -> None
         if out.externally_supervised_profiles:
             names = ", ".join(out.externally_supervised_profiles)
             print(f"  ✓ Handed gateway profile(s) back to their external supervisor: {names}")
-        unmapped_count = (len(out.killed_pids) - len(out.relaunched_profiles) - len(out.externally_supervised_profiles))
+        if out.stopped_client_runtime_pids:
+            print(f"  ✓ Stopped {len(out.stopped_client_runtime_pids)} client runtime(s); never relaunched "
+                  "(the next client starts a fresh one)")
+        unmapped_count = (len(out.killed_pids) - len(out.relaunched_profiles) - len(out.externally_supervised_profiles)
+                          - len(out.stopped_client_runtime_pids))
         if unmapped_count:
             print(f"  → Stopped {unmapped_count} manual gateway process(es)")
             print("    Restart manually: hermes gateway run")

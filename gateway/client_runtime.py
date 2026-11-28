@@ -17,6 +17,8 @@ The flag is process-wide: it is set once, from argv, before the gateway boots.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 #: The hidden ``gateway run`` switch.
 CLI_FLAG = "--client-runtime"
 #: Idle window of a client runtime; ``gateway.unmanaged_idle_exit_seconds`` (and its 0 = never) does
@@ -56,18 +58,44 @@ def _reset_for_tests() -> None:
     _state.update(client_runtime=False, client_started=False)
 
 
-def owner_is_client_runtime(pid: int) -> bool:
-    """Whether the live gateway *pid* owning this home is a client runtime: its own PID record names
-    ``--client-runtime`` and the PID matches. A real gateway (service, operator, Desktop) starting for
-    the same home replaces such an owner as if ``--replace`` were given, so a disposable client runtime
-    never keeps a service gateway from starting."""
+#: Inventory supervisor id / restart mechanism of a client runtime: stopped by an update, never relaunched.
+SUPERVISOR = "client-runtime"
+
+
+def _process_argv(pid: int) -> list:
+    try:
+        import psutil
+        return list(psutil.Process(pid).cmdline())
+    except Exception:
+        pass
+    try:
+        raw = Path(f"/proc/{int(pid)}/cmdline").read_bytes()
+    except (OSError, ValueError):
+        return []
+    return [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
+
+
+def pid_is_client_runtime(pid, home=None) -> bool:
+    """Whether gateway *pid* is a client runtime: the home's PID record (``home`` given, else this
+    process's) names ``--client-runtime`` for that PID, or the live process's own argv does."""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
     try:
         from gateway.status import _read_pid_record
-        record = _read_pid_record() or {}
+        record = _read_pid_record(Path(home) / "gateway.pid" if home is not None else None) or {}
     except Exception:
-        return False
+        record = {}
     argv = record.get("argv")
-    return (record.get("pid") == pid and isinstance(argv, list) and CLI_FLAG in argv)
+    if record.get("pid") == pid and isinstance(argv, list) and CLI_FLAG in argv:
+        return True
+    return CLI_FLAG in _process_argv(pid)
+
+
+def owner_is_client_runtime(pid: int) -> bool:
+    """Whether the live gateway *pid* owning this home is a client runtime. A real gateway (service,
+    operator, Desktop) starting for the same home replaces such an owner as if ``--replace`` were
+    given, so a disposable client runtime never keeps a service gateway from starting."""
+    return pid_is_client_runtime(pid)
 
 
 def replaces_owner(pid: int, replace: bool) -> bool:
